@@ -218,16 +218,48 @@ export function apply(ctx, config = {}) {
     audit('main-cleared', String(old || '') + ' ' + (reason || ''))
     save()
   }
+  // DSH reuses an unarchived blank conversation when the user starts a new chat.
+  // Such a draft can predate setMain without being a pre-existing conversation. If
+  // it were frozen into legacySessionIds, the first real prompt would run as an
+  // unrestricted ordinary session and could never become the orchestrator.
+  async function isBlankDraft(sessionId) {
+    try {
+      const live = ctx.agents.get(sessionId)
+      let events
+      let snapshot
+      if (live && live.session && typeof live.session.readEvents === 'function') {
+        events = await live.session.readEvents()
+      } else {
+        const data = ctx.get('sessionData')
+        if (!data || typeof data.open !== 'function') return false
+        snapshot = await data.open(sessionId, { mode: 'read' })
+        events = await snapshot.readEvents()
+      }
+      // Fail closed: anything that might describe an existing conversation remains legacy.
+      const conversationTypes = new Set(['user/message', 'assistant/message', 'turn/start', 'turn/end', 'tool/call', 'tool/result', 'agent/inbox/spliced'])
+      return Array.isArray(events) && !events.some((event) => conversationTypes.has(event && event.type))
+    } catch (e) {
+      warn('draft classification failed; keeping as legacy', sessionId, e && e.message || String(e))
+      return false
+    }
+  }
   async function setMain(id) {
     const native = getWorkspace(id)
     if (!native) throw new Error('找不到这个工作区')
     if (state.mainWorkspaceId === id) return getPublicState()
+    const members = Array.from(new Set(native.sessionIds || []))
+    const existingConversations = []
+    const blankDrafts = []
+    for (const sid of members) {
+      if (await isBlankDraft(sid)) blankDrafts.push(sid)
+      else existingConversations.push(sid)
+    }
     if (state.mainWorkspaceId) clearMain('switch')
     state.mainWorkspaceId = id
     state.mainSince = now()
-    state.legacySessionIds = Array.from(new Set(native.sessionIds || []))
+    state.legacySessionIds = existingConversations
     state.workspaces[id] = { id, parentWorkspaceId: null, name: native.title || id, roleRef: 'dispatcher', roleLabel: '主工作区', createdAt: state.mainSince, updatedAt: state.mainSince, memory: Array.isArray(state.workspaces[id] && state.workspaces[id].memory) ? state.workspaces[id].memory : [], stateEntries: Array.isArray(state.workspaces[id] && state.workspaces[id].stateEntries) ? state.workspaces[id].stateEntries : [] }
-    audit('main-set', id + ' ' + (native.title || ''))
+    audit('main-set', id + ' ' + (native.title || '') + '; existing=' + existingConversations.length + '; drafts=' + blankDrafts.join(', '))
     save()
     return getPublicState()
   }
