@@ -20,8 +20,8 @@ window.__ModuleLoader__.load({
     async function refresh() { try { await request('state') } catch (e) { publish({ loading: false, error: e && e.message || String(e) }) } }
     async function act(action, payload) { try { return await request('action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action }, payload || {})) }) } catch (e) { publish({ error: e && e.message || String(e) }); throw e } }
     function fmt(t) { if (!t) return '—'; try { return new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) } catch { return String(t) } }
-    const STATUS = { queued: ['排队', 'gray'], running: ['执行中', 'blue'], completed: ['已完成', 'green'], failed: ['失败', 'red'], blocked: ['待确认', 'amber'], cancelled: ['已取消', 'gray'] }
-    const KINDS = { result: ['完成', 'green'], progress: ['进度', 'blue'], question: ['需要确认', 'amber'], failure: ['失败', 'red'], assigned: ['任务分派', 'purple'], instruction: ['总控指示', 'purple'], user: ['用户消息', 'gray'] }
+    const STATUS = { queued: ['排队', 'gray'], running: ['执行中', 'blue'], needs_report: ['待补交付', 'amber'], submitted: ['待验收', 'amber'], completed: ['已完成', 'green'], failed: ['失败', 'red'], blocked: ['待确认', 'amber'], cancelled: ['已取消', 'gray'] }
+    const KINDS = { result: ['待验收交付', 'amber'], progress: ['进度', 'blue'], question: ['需要确认', 'amber'], failure: ['失败', 'red'], assigned: ['任务分派', 'purple'], instruction: ['总控指示', 'purple'], user: ['用户消息', 'gray'] }
     function chip(label, tone) { return h('span', { className: 'orch-chip orch-' + tone }, label) }
     function icon(size) { return h('svg', { width: size || 20, height: size || 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('rect', { x: 8, y: 2.5, width: 8, height: 5, rx: 1.5 }), h('rect', { x: 2, y: 16.5, width: 7, height: 5, rx: 1.5 }), h('rect', { x: 15, y: 16.5, width: 7, height: 5, rx: 1.5 }), h('path', { d: 'M12 7.5v4M5.5 16.5v-3h13v3' })) }
     const CSS = [
@@ -65,23 +65,31 @@ window.__ModuleLoader__.load({
     function TaskDetail(props) {
       const { task, st, run, busy } = props
       const [message, setMessage] = useState('')
-      if (!task) return h('div', { className: 'orch-card orch-detail orch-empty' }, '从左侧选择一个任务查看完整说明、结果与操作。')
+      const [note, setNote] = useState('')
+      if (!task) return h('div', { className: 'orch-card orch-detail orch-empty' }, '从左侧选择一个任务查看目标、交付摘要与验收记录。')
       const rec = st.sessions[task.sessionId]
       const status = STATUS[task.status] || [task.status, 'gray']
-      const canRetry = ['failed', 'cancelled', 'completed'].includes(task.status)
-      const canCancel = ['queued', 'running', 'blocked'].includes(task.status)
-      const canMessage = rec && ['running', 'blocked'].includes(task.status)
+      const canRetry = ['failed', 'cancelled'].includes(task.status)
+      const canCancel = ['queued', 'running', 'blocked', 'needs_report', 'submitted'].includes(task.status)
+      const canMessage = rec && ['running', 'blocked', 'needs_report'].includes(task.status)
+      const d = task.delivery
+      const review = (verdict) => run(async () => { await act(verdict === 'accept' ? 'acceptTask' : 'rejectTask', { taskId: task.id, note }); setNote('') })
       return h('div', { className: 'orch-card orch-detail' },
         h('div', { className: 'orch-row', style: { marginBottom: 8 } }, chip(status[0], status[1]), task.retries ? chip('已自动重试 ' + task.retries + ' 次', 'amber') : null, h('span', { className: 'orch-muted', style: { fontSize: 10, fontFamily: 'monospace' } }, task.id)),
-        h('h3', null, task.title), h('div', { className: 'orch-muted', style: { lineHeight: 1.8 } }, '执行者：' + task.assigneeName + ' · ' + (task.roleRef || 'executor'), h('br'), '派发 ' + fmt(task.createdAt) + (task.startedAt ? ' · 开始 ' + fmt(task.startedAt) : '') + (task.completedAt ? ' · 结束 ' + fmt(task.completedAt) : '')),
+        h('h3', null, task.title), h('div', { className: 'orch-muted', style: { lineHeight: 1.8 } }, '负责成员：' + task.assigneeName + ' · ' + (task.roleRef || 'executor') + (rec ? ' · ' + rec.name : ''), h('br'), '派发 ' + fmt(task.createdAt) + (task.startedAt ? ' · 开始 ' + fmt(task.startedAt) : '') + (task.submittedAt ? ' · 提交 ' + fmt(task.submittedAt) : '') + (task.completedAt ? ' · 验收完成 ' + fmt(task.completedAt) : '')),
         h('h4', null, '任务说明与验收标准'), h('pre', { className: 'orch-pre' }, task.brief),
         task.lastProgress ? h(React.Fragment, null, h('h4', null, '最近进度 / 问题'), h('pre', { className: 'orch-pre' }, task.lastProgress)) : null,
-        task.result ? h(React.Fragment, null, h('h4', null, '执行结果'), h('pre', { className: 'orch-pre' }, task.result)) : null,
+        d ? h('div', { style: { marginTop: 14 } }, h('div', { className: 'orch-row', style: { marginBottom: 8 } }, chip('交付 · 待验收', 'amber'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '提交于 ' + fmt(task.submittedAt))), h('h4', null, '交付摘要'), h('pre', { className: 'orch-pre' }, d.summary || '（无摘要）'), h('h4', null, '产物位置'), d.artifacts && d.artifacts.length ? h('ul', { className: 'orch-val' }, d.artifacts.map((x, i) => h('li', { key: i }, x))) : h('div', { className: 'orch-muted' }, '未列出产物'), h('h4', null, '验证证据'), h('pre', { className: 'orch-pre' }, d.verification || '未提供'), h('h4', null, '残余风险'), h('pre', { className: 'orch-pre' }, d.risks || '未提供')) : null,
+        task.review ? h('div', { style: { marginTop: 12 } }, h('h4', null, '最近验收意见'), h('pre', { className: 'orch-pre' }, (task.review.verdict === 'accepted' ? '已验收通过' : '已打回返工') + ' · ' + task.review.by + ' · ' + fmt(task.review.at) + '\n' + (task.review.note || '无补充说明'))) : null,
+        task.reviews && task.reviews.length ? h('details', { style: { marginTop: 8 } }, h('summary', { className: 'orch-muted', style: { cursor: 'pointer' } }, '历史验收记录（' + task.reviews.length + '）'), task.reviews.map((r, i) => h('pre', { key: i, className: 'orch-pre', style: { marginTop: 6 } }, fmt(r.at) + ' · ' + r.verdict + ' · ' + r.by + '\n' + (r.note || '')))) : null,
+        task.result && !d ? h(React.Fragment, null, h('h4', null, '处理记录'), h('pre', { className: 'orch-pre' }, task.result)) : null,
         task.blocker ? h(React.Fragment, null, h('h4', null, '阻塞 / 待确认'), h('pre', { className: 'orch-pre', style: { borderColor: 'rgba(236,172,68,.28)' } }, task.blocker)) : null,
         task.error ? h(React.Fragment, null, h('h4', null, '最近错误'), h('pre', { className: 'orch-pre', style: { color: '#ffadad' } }, task.error)) : null,
-        canMessage ? h('div', null, h('h4', null, task.status === 'blocked' ? '回答/解除阻塞（继续此任务）' : '给执行会话发补充指示'), h('textarea', { className: 'orch-input', placeholder: '只补充必要信息；总控会收到送达记录。', value: message, onChange: (e) => setMessage(e.target.value) }), h('button', { className: 'orch-btn primary', style: { marginTop: 8 }, disabled: busy || !message.trim(), onClick: () => run(async () => { await act('sendMessage', { sessionId: task.sessionId, message }); setMessage('') }) }, '发送指示')) : null,
-        h('div', { className: 'orch-actions' }, canRetry ? h('button', { className: 'orch-btn', disabled: busy, onClick: () => run(() => act('retryTask', { taskId: task.id })) }, task.status === 'completed' ? '重新派发此任务' : '重试') : null, canCancel ? h('button', { className: 'orch-btn danger', disabled: busy, onClick: () => run(() => act('cancelTask', { taskId: task.id })) }, '取消调度（保留会话与文件）') : null),
-        h('div', { className: 'orch-muted', style: { marginTop: 15, fontSize: 10, lineHeight: 1.7 } }, '子会话 ID：' + task.sessionId + ' · 工作区 ID：' + task.workspaceId, h('br'), '任务完成后会自动唤醒总控并写入通知；总控再决定是否通知你。')
+        task.status === 'needs_report' ? h('div', { className: 'orch-pre', style: { marginTop: 12, borderColor: 'rgba(236,172,68,.28)' } }, '成员已结束本轮聊天，但尚未提交交付清单。任务没有完成。请在下方要求同一成员用 orch_report(kind=result) 补交付，或取消。') : null,
+        task.status === 'submitted' ? h('div', { style: { marginTop: 14 } }, h('h4', null, '负责会话验收（用户也可直接验收）'), h('textarea', { className: 'orch-input', placeholder: '验收结论：通过可不填；打回必须写清问题、期望结果和复验口径。', value: note, onChange: (e) => setNote(e.target.value) }), h('div', { className: 'orch-actions', style: { marginTop: 8 } }, h('button', { className: 'orch-btn primary', disabled: busy, onClick: () => review('accept') }, '核对通过 · 验收完成'), h('button', { className: 'orch-btn danger', disabled: busy || !note.trim(), onClick: () => review('reject') }, '打回给同一成员返工'))) : null,
+        canMessage ? h('div', null, h('h4', null, task.status === 'running' ? '给同一成员发补充指示' : '要求补充交付 / 解除阻塞（继续同一成员）'), h('textarea', { className: 'orch-input', placeholder: '只补充必要信息；不要重新派给另一个成员。', value: message, onChange: (e) => setMessage(e.target.value) }), h('button', { className: 'orch-btn primary', style: { marginTop: 8 }, disabled: busy || !message.trim(), onClick: () => run(async () => { await act('sendMessage', { sessionId: task.sessionId, message }); setMessage('') }) }, '发送给同一成员')) : null,
+        h('div', { className: 'orch-actions' }, canRetry ? h('button', { className: 'orch-btn', disabled: busy, onClick: () => run(() => act('retryTask', { taskId: task.id })) }, '重试') : null, canCancel ? h('button', { className: 'orch-btn danger', disabled: busy, onClick: () => { if (window.confirm('取消调度？保留同一会话、记忆与磁盘文件。')) run(() => act('cancelTask', { taskId: task.id })) } }, '取消调度') : null),
+        h('div', { className: 'orch-muted', style: { marginTop: 15, fontSize: 10, lineHeight: 1.7 } }, '成员会话 ID：' + task.sessionId + ' · 工作区 ID：' + task.workspaceId, h('br'), '完整过程留在成员会话；派活会话只接收交付摘要与状态，验收通过后才标记完成。')
       )
     }
     function TasksTab(props) {
@@ -89,11 +97,49 @@ window.__ModuleLoader__.load({
       const [filter, setFilter] = useState('all')
       const [selected, setSelected] = useState('')
       const tasks = Object.values(st.tasks || {}).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-      const shown = filter === 'all' ? tasks : tasks.filter((t) => filter === 'active' ? ['queued', 'running', 'blocked'].includes(t.status) : t.status === filter)
+      const shown = filter === 'all' ? tasks : tasks.filter((t) => filter === 'active' ? ['queued', 'running', 'blocked', 'submitted', 'needs_report'].includes(t.status) : t.status === filter)
       const current = tasks.find((t) => t.id === selected) || shown.find((t) => ['running', 'blocked', 'queued'].includes(t.status)) || shown[0]
       const tab = (id, label) => h('button', { key: id, className: 'orch-btn small ' + (filter === id ? 'primary' : ''), onClick: () => setFilter(id) }, label)
-      return h(React.Fragment, null, h('div', { className: 'orch-row', style: { marginBottom: 11 } }, tab('all', '全部 ' + tasks.length), tab('active', '进行中 ' + tasks.filter((t) => ['queued', 'running', 'blocked'].includes(t.status)).length), tab('completed', '已完成'), tab('failed', '失败'), tab('cancelled', '取消')),
+      return h(React.Fragment, null, h('div', { className: 'orch-row', style: { marginBottom: 11 } }, tab('all', '全部 ' + tasks.length), tab('active', '进行中 ' + tasks.filter((t) => ['queued', 'running', 'blocked', 'submitted', 'needs_report'].includes(t.status)).length), tab('submitted', '待验收'), tab('completed', '已完成'), tab('failed', '失败'), tab('cancelled', '取消')),
         h('div', { className: 'orch-split' }, h('div', { className: 'orch-card orch-list' }, shown.length ? shown.map((t) => { const s = STATUS[t.status] || [t.status, 'gray']; return h('div', { key: t.id, className: 'orch-item ' + (current && current.id === t.id ? 'active' : ''), onClick: () => setSelected(t.id) }, h('div', { className: 'orch-item-title' }, h('span', null, t.title), chip(s[0], s[1])), h('div', { className: 'orch-item-meta' }, h('span', null, t.assigneeName), h('span', null, '·'), h('span', null, fmt(t.updatedAt || t.createdAt)), t.retries ? chip('重试×' + t.retries, 'amber') : null)) }) : h('div', { className: 'orch-empty' }, '这个筛选下暂无任务。')), h(TaskDetail, { task: current, st, run, busy })))
+    }
+    function ProfilesTab(props) {
+      const { st, run, busy } = props
+      const profiles = st.profiles || (st.entities) || { workspaces: {}, sessions: {} }
+      const [scope, setScope] = useState('session')
+      const [targetId, setTargetId] = useState('')
+      const options = scope === 'workspace' ? Object.values(profiles.workspaces || {}) : Object.values(profiles.sessions || {})
+      useEffect(() => { if (!options.some((o) => o.id === targetId)) setTargetId(options[0] ? options[0].id : '') }, [scope, options.length])
+      const p = options.find((o) => o.id === targetId)
+      const inherited = scope === 'session' && p ? (profiles.workspaces[p.workspaceId] || {}).roleCard || {} : {}
+      const own = p && p.roleCard || {}
+      const inheritName = scope === 'session' && p ? (((st.workspaces[p.workspaceId] || {}).name) || '') : ''
+      const eff = { label: own.label || inherited.label || '', name: own.name || inherited.name || (scope === 'session' ? inheritName : own.name) || '', instructions: own.instructions || inherited.instructions || '' }
+      const [draft, setDraft] = useState(eff)
+      useEffect(() => { setDraft(eff) }, [scope, targetId, JSON.stringify(own), JSON.stringify(inherited)])
+      const [keyName, setKeyName] = useState('')
+      const [entryValue, setEntryValue] = useState('')
+      const [prefKey, setPrefKey] = useState('')
+      const [prefValue, setPrefValue] = useState('')
+      const [prefScope, setPrefScope] = useState('global')
+      const field = (label, node) => h('div', { className: 'orch-field' }, h('label', null, label), node)
+      const user = (st.entities || profiles).user || { preferences: [], observations: [] }
+      const wsList = Object.values(profiles.workspaces || {})
+      const ssList = Object.values(profiles.sessions || {})
+      return h('div', null,
+        h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, '用户偏好 · 明说即记，猜测先确认'), h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 10 } }, '负责会话仅在用户明确表达时记录 confirmed 偏好；推断只进入待确认候选，不能自行确认。执行成员的私有过程留在自己的会话，明确共享规范由用户或负责会话写入主工作区。'),
+          h('div', { className: 'orch-grid2' }, field('偏好键', h('input', { className: 'orch-input', value: prefKey, placeholder: '如 language / response_style / preferred_model', onChange: (e) => setPrefKey(e.target.value) })), field('值（用户明确要求）', h('input', { className: 'orch-input', value: prefValue, placeholder: '如 永远用简体中文回答', onChange: (e) => setPrefValue(e.target.value) }))), field('作用域', h('input', { className: 'orch-input', value: prefScope, onChange: (e) => setPrefScope(e.target.value) })), h('button', { className: 'orch-btn primary', disabled: busy || !prefKey.trim() || !prefValue.trim(), onClick: () => run(async () => { await act('addPreference', { key: prefKey, value: prefValue, scope: prefScope }); setPrefKey(''); setPrefValue('') }) }, '亲自确认并保存偏好'),
+          h('h4', null, '待我确认的猜测（' + (user.observations || []).length + '）'), (user.observations || []).length ? (user.observations || []).map((x) => h('div', { key: x.id, className: 'orch-entry' }, h('div', { className: 'orch-key' }, x.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, x.scope + ' · ' + x.confidence)), h('div', { className: 'orch-val' }, x.value, h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 5 } }, '来源会话 ' + (x.evidenceSessionId || '—') + ' · 尚未成为长期规则')), h('div', { className: 'orch-row' }, h('button', { className: 'orch-btn small primary', disabled: busy, onClick: () => run(() => act('confirmPreference', { id: x.id })) }, '确认'), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('rejectPreference', { id: x.id })) }, '驳回')))) : h('div', { className: 'orch-muted' }, '没有待确认猜测。'),
+          h('h4', null, '已确认的长期偏好（' + (user.preferences || []).length + '）'), (user.preferences || []).length ? (user.preferences || []).map((x) => h('div', { key: x.id, className: 'orch-entry' }, h('div', { className: 'orch-key' }, x.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, x.scope)), h('div', { className: 'orch-val' }, x.value, h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 5 } }, '依据：' + (x.quote || '用户确认') + ' · ' + fmt(x.updatedAt || x.createdAt))), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('removePreference', { id: x.id })) }, '删除'))) : h('div', { className: 'orch-muted' }, '还没有已确认的长期偏好。')),
+        h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, '通用档案 · 每个工作区与会话都有角色卡、记忆和状态'), h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 12 } }, '这是底层通用能力，不要求设置主工作区或派发任务。工作区档案承载共享规范，会话档案默认继承工作区角色卡，可保存自己的私有记忆、状态与局部角色覆盖；会话私有内容不自动上升为工作区共享内容。'),
+          h('div', { className: 'orch-grid2' }, field('档案层级', h('select', { className: 'orch-input', value: scope, onChange: (e) => { setScope(e.target.value); setTargetId('') } }, h('option', { value: 'session' }, '会话档案（' + ssList.length + '）'), h('option', { value: 'workspace' }, '工作区档案（' + wsList.length + '）'))), field('目标', h('select', { className: 'orch-input', value: targetId, onChange: (e) => setTargetId(e.target.value) }, options.length ? options.map((o) => h('option', { key: o.id, value: o.id }, (o.title || o.name || o.id) + ' · ' + o.id)) : h('option', { value: '' }, '暂无可展示档案')))),
+          p ? h(React.Fragment, null, h('div', { className: 'orch-row', style: { marginBottom: 10 } }, chip(scope === 'workspace' ? '工作区共享' : (own.instructions || own.name || own.label) ? '会话覆盖' : '继承工作区角色卡', 'purple'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '最近更新 ' + fmt(p.updatedAt))),
+          h('div', { className: 'orch-grid2' }, field('职责标签', h('input', { className: 'orch-input', value: draft.label || '', maxLength: 24, placeholder: '如 调研 / 实现 / 审查', onChange: (e) => setDraft(Object.assign({}, draft, { label: e.target.value })) })), field('角色名', h('input', { className: 'orch-input', value: draft.name || '', maxLength: 80, onChange: (e) => setDraft(Object.assign({}, draft, { name: e.target.value })) }))), field('角色卡 · 职责、行为边界与汇报要求', h('textarea', { className: 'orch-input', style: { minHeight: 105 }, value: draft.instructions || '', onChange: (e) => setDraft(Object.assign({}, draft, { instructions: e.target.value })) })),
+          h('div', { className: 'orch-actions', style: { marginTop: 4 } }, h('button', { className: 'orch-btn primary', disabled: busy || !draft.name.trim(), onClick: () => run(() => act('saveEntityCard', { scope, id: targetId, card: draft })) }, scope === 'session' ? '保存为本会话角色卡' : '保存工作区角色卡'), scope === 'session' ? h('button', { className: 'orch-btn', disabled: busy, onClick: () => run(() => act('resetEntityCard', { scope, id: targetId })) }, '清除覆盖 · 继承工作区') : null),
+          h('h4', null, '私有/共享记忆（' + (p.memory || []).length + '）'), (p.memory || []).length ? (p.memory || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, 'r' + (e.revision || 1) + ' · ' + (e.updatedBy || '—'))), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('editMemory', { scope, targetId, operation: 'delete', key: e.key, expectedRevision: e.revision })) }, '删除'))) : h('div', { className: 'orch-muted' }, scope === 'workspace' ? '没有共享记忆。' : '没有会话私有记忆。'),
+          h('h4', null, '动态状态（' + (p.stateEntries || []).length + '）'), (p.stateEntries || []).length ? (p.stateEntries || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, 'r' + (e.revision || 1))), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('editState', { scope, targetId, operation: 'delete', key: e.key, expectedRevision: e.revision })) }, '删除'))) : h('div', { className: 'orch-muted' }, '暂无状态条目。可在「记忆与状态」页写入阶段、摘要、下一步或阻塞。'),
+          h('h4', null, '新增' + (scope === 'workspace' ? '共享' : '私有') + '记忆'), h('div', { className: 'orch-grid2' }, h('input', { className: 'orch-input', placeholder: '键名（简短英文）', value: keyName, onChange: (e) => setKeyName(e.target.value) }), h('textarea', { className: 'orch-input', style: { minHeight: 60 }, placeholder: '长期事实或背景（不是日志）', value: entryValue, onChange: (e) => setEntryValue(e.target.value) })), h('button', { className: 'orch-btn small primary', style: { marginTop: 8 }, disabled: busy || !keyName.trim() || !entryValue.trim(), onClick: () => run(async () => { await act('editMemory', { scope, targetId, operation: 'set', key: keyName.trim(), value: entryValue.trim() }); setKeyName(''); setEntryValue('') }) }, '写入记忆') ) : h('div', { className: 'orch-muted' }, '等待 DSH 会话或工作区出现后，这里会自动显示对应通用档案。'))
+      )
     }
     function PreferencesForm(props) {
       const { st, run, busy, afterSave } = props
@@ -209,14 +255,14 @@ window.__ModuleLoader__.load({
       async function run(fn) { if (busy) return; setBusy(true); publish({ error: '' }); try { await fn() } catch (e) { publish({ error: e && e.message || String(e) }) } finally { setBusy(false) } }
       const st = snap.state
       const onboarded = !!(st && st.preferences && st.preferences.onboarding && st.preferences.onboarding.completed)
-      if (!st) return h('div', { className: 'orch-root' }, h('style', null, CSS), h('div', { className: 'orch-wrap' }, h('div', { className: 'orch-head' }, h('div', { className: 'orch-brand' }, h('div', { className: 'orch-logo' }, icon()), h('div', null, h('h1', { className: 'orch-title' }, '主从调度台'), h('div', { className: 'orch-sub' }, '角色可复用 · 主从编排 · 记忆治理与持久通知'))), h('button', { className: 'orch-btn', onClick: refresh }, '刷新')), h(Banner, { snap }), snap.loading ? h('div', { className: 'orch-empty' }, '正在读取调度状态…') : h('div', { className: 'orch-empty' }, '调度台暂时不可用；点击刷新重试。')))
+      if (!st) return h('div', { className: 'orch-root' }, h('style', null, CSS), h('div', { className: 'orch-wrap' }, h('div', { className: 'orch-head' }, h('div', { className: 'orch-brand' }, h('div', { className: 'orch-logo' }, icon()), h('div', null, h('h1', { className: 'orch-title' }, '工作区与会话协作台'), h('div', { className: 'orch-sub' }, '角色可复用 · 主从编排 · 记忆治理与持久通知'))), h('button', { className: 'orch-btn', onClick: refresh }, '刷新')), h(Banner, { snap }), snap.loading ? h('div', { className: 'orch-empty' }, '正在读取调度状态…') : h('div', { className: 'orch-empty' }, '调度台暂时不可用；点击刷新重试。')))
       const tasks = Object.values(st.tasks || {})
       const count = (s) => tasks.filter((t) => t.status === s).length
       const unread = (st.inbox || []).filter((m) => !m.readAt).length
       const active = st.runtime && st.runtime.main
-      const tabs = [['overview', '总览'], ['tasks', '任务 ' + tasks.length], ['roles', '角色卡'], ['memory', '记忆与状态'], ['inbox', '通知' + (unread ? ' · ' + unread : '')], ['settings', '设置']]
+      const tabs = [['overview', '总览'], ['tasks', '任务 ' + tasks.length], ['profiles', '通用档案与偏好'], ['roles', '角色模板'], ['memory', '记忆与状态（高级）'], ['inbox', '通知' + (unread ? ' · ' + unread : '')], ['settings', '设置']]
       return h('div', { className: 'orch-root' }, h('style', null, CSS), h('div', { className: 'orch-wrap' },
-        h('div', { className: 'orch-head' }, h('div', { className: 'orch-brand' }, h('div', { className: 'orch-logo' }, icon()), h('div', null, h('h1', { className: 'orch-title' }, '主从调度台'), h('div', { className: 'orch-sub' }, '唯一前台 · 自动派活 · 可插拔的编排层'))), h('div', { className: 'orch-row' }, unread ? chip(unread + ' 条未读通知', 'amber') : null, h('button', { className: 'orch-btn', disabled: busy, onClick: refresh }, '刷新'))),
+        h('div', { className: 'orch-head' }, h('div', { className: 'orch-brand' }, h('div', { className: 'orch-logo' }, icon()), h('div', null, h('h1', { className: 'orch-title' }, '主从调度台'), h('div', { className: 'orch-sub' }, '通用档案 · 明说才记 · 一任务一负责成员 · 可插拔'))), h('div', { className: 'orch-row' }, unread ? chip(unread + ' 条未读通知', 'amber') : null, h('button', { className: 'orch-btn', disabled: busy, onClick: refresh }, '刷新'))),
         h(Banner, { snap }), busy ? h('div', { className: 'orch-muted', style: { marginBottom: 8, fontSize: 11 } }, '正在提交…') : null,
         !onboarded ? h(PreferencesForm, { st, run, busy }) : !st.mainWorkspaceId ? h(EmptySetup, { st, busy, run }) : h(React.Fragment, null,
           h('div', { className: 'orch-card orch-hero' }, h('div', { className: 'orch-hero-top' }, h('div', null, h('div', { className: 'orch-kicker' }, 'PRIMARY WORKSPACE'), h('h2', { className: 'orch-hero-name' }, active ? active.title : (st.workspaces[st.mainWorkspaceId] || {}).name || st.mainWorkspaceId), h('div', { className: 'orch-path' }, active ? active.path : '')), h('div', { className: 'orch-row' }, chip('★ 唯一主工作区', 'blue'), chip('主会话 = 总控', 'purple'), chip('仅协调工具', 'gray')))),
@@ -224,6 +270,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-tabs' }, tabs.map((t) => h('button', { key: t[0], className: 'orch-tab ' + (tab === t[0] ? 'active' : ''), onClick: () => setTab(t[0]) }, t[1]))),
           tab === 'overview' ? h(Overview, { st, selectTask: setSelectedTask, setTab }) : null,
           tab === 'tasks' ? h(TasksTab, { st, run, busy }) : null,
+          tab === 'profiles' ? h(ProfilesTab, { st, run, busy }) : null,
           tab === 'roles' ? h(RolesTab, { st, run, busy }) : null,
           tab === 'memory' ? h(MemoryTab, { st, run, busy }) : null,
           tab === 'inbox' ? h(InboxTab, { st, run, busy }) : null,
