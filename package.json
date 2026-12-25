@@ -1,8 +1,8 @@
 {
   "name": "dsh-orchestrator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "主从工作区编排：唯一主工作区、持久派活、角色卡、共享记忆与通知收件箱",
+  "description": "主从工作区编排：唯一主工作区、可复用角色工作区与席位、记忆来源治理、用户模型偏好、持久通知",
   "type": "module",
   "exports": {
     ".": "./index.js",
