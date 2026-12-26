@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import * as entityBase from './entity-base.js'
 
 export const name = 'dsh-orchestrator'
@@ -10,7 +10,7 @@ export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'ses
 const LOG = '[dsh-orchestrator]'
 const BASE = '/api/dsh-orchestrator/'
 const HANDLED = new Set(['dispatch', 'report', 'memory', 'state', 'role', 'manage', 'status'])
-const COORDINATOR_ALLOW = new Set(['run_code', 'orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project'])
+const COORDINATOR_ALLOW = new Set(['run_code', 'orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect'])
 const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project']
 const WORKER_ORCH_ALLOW = new Set(['orch_report', 'orch_memory', 'orch_state', 'orch_status', 'orch_profile'])
 const WORKER_FORBIDDEN = new Set([...WORKER_DENY, 'ask_user_question', 'present', 'schedule_create', 'schedule_edit', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'wait_agent', 'create_goal', 'update_goal'])
@@ -27,7 +27,7 @@ function text(v, max = 200000) {
 function optionalText(v, max = 200000) { return v === undefined || v === null || v === '' ? '' : text(v, max) }
 function plainSlug(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) }
 function sectionText(value) { return Array.isArray(value) ? value.map((b) => typeof b === 'string' ? b : (b && typeof b.text === 'string' ? b.text : '')).join('\n') : '' }
-const STATE_VERSION = 3
+const STATE_VERSION = 4
 function leadCard() { return { label: '项目负责', name: '项目负责人', instructions: '你是主工作区中负责一个项目的会话。可以有多个平级项目负责人，各管各的项目，各自会话记忆、状态、角色卡相互隔离。用户只与你对接；向执行成员派活、给清验收标准、核对摘要后再验收。你只做沟通、拆解、分派、验收与汇总，不亲自执行；不轮换或接管其他项目负责人的会话。私有过程留原会话，只把共同规范和用户明确确认的长期偏好写入主工作区共享档案。', source: 'builtin-entity' } }
 function defaultRoles() {
   return {
@@ -43,7 +43,7 @@ function defaultModelPreference() {
   return null
 }
 function freshState() {
-  return { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], entities: entityBase.freshEntities() }
+  return { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], entities: entityBase.freshEntities() }
 }
 function normalize(raw) {
   const s = Object.assign(freshState(), raw || {})
@@ -65,7 +65,13 @@ function normalize(raw) {
   if (!s.preferences.model || !s.preferences.presets.coordinator || !s.preferences.presets.worker || s.preferences.onboarding.version !== 1) s.preferences.onboarding.completed = false
   s.legacySessionIds = Array.isArray(s.legacySessionIds) ? s.legacySessionIds : []
   s.audit = Array.isArray(s.audit) ? s.audit : []
-  s.config = Object.assign({ maxParallel: 4, maxRetries: 2 }, s.config || {})
+  s.config = Object.assign({ maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, s.config || {})
+  s.config.inactivityTimeoutMs = Math.max(50, Math.min(86400000, Number(s.config.inactivityTimeoutMs) || 600000))
+  s.config.deliveryRetryMs = Math.max(20, Math.min(60000, Number(s.config.deliveryRetryMs) || 1000))
+  if ((raw && raw.version || 1) < 4) {
+    // v0.3 没有持久回执与依赖；旧待验收记录已经完成提交阶段。保留旧任务原数据。
+    for (const t of Object.values(s.tasks)) { if (t && t.status === 'submitted' && !t.sealedAt) t.sealedAt = t.submittedAt || t.updatedAt || t.createdAt || now(); if (t && Array.isArray(t.dependsOn)) { t.waitingFor = Array.isArray(t.waitingFor) ? t.waitingFor : []; t.dependsOn = [] } }
+  }
   if ((raw && raw.version || 1) < STATE_VERSION) {
     // v1 按任务创建的子工作区/会话升级为每个职责唯一的持久角色工作区与席位。
     // 保留任务、消息、记忆和磁盘，不删除任何旧数据；同职责的额外旧工作区只作为历史。
@@ -104,6 +110,8 @@ export function apply(ctx, config = {}) {
   let scheduling = false
   let dispatchQueue = Promise.resolve()
   const runtime = new Map()
+  const resuming = new Map()
+  const receiptChecks = new Map()
   let options = { providers: [], models: [], presets: [], defaultPreset: null, loadedAt: null, error: null }
   let optionsPromise = null
   const warn = (...a) => { try { console.warn(LOG, ...a) } catch { /* unavailable */ } }
@@ -385,10 +393,10 @@ export function apply(ctx, config = {}) {
     if (rec.kind === 'coordinator') {
       const pending = state.memoryCandidates.filter((c) => c.status === 'pending' && c.workspaceId !== state.mainWorkspaceId && state.workspaces[c.workspaceId] && state.workspaces[c.workspaceId].parentWorkspaceId === state.mainWorkspaceId && ((c.sourceProjectId && state.projects[c.sourceProjectId]?.ownerSessionId === rec.id) || descendant(c.sourceSessionId, rec.id)))
       out += '\n\n' + leadCard().instructions
-      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef) 派给成员。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对才下钻原会话或产物。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。明确里程碑/阻塞/交付/失败会唤醒你；progress 只记录不唤醒。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示；需要用户决定再向用户提出简短问题。如实汇总，不虚构完成。'
+      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef) 派给成员。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示；需要用户决定再向用户提出简短问题。如实汇总，不虚构完成。'
       if (pending.length) out += '\n当前待审核角色经验候选: ' + pending.slice(-8).map((c) => c.id + ' [' + c.key + '] 由 ' + (c.proposedByName || c.proposedBy) + ' 提议').join('；') + '。只审核与当前项目相关的候选。'
     } else {
-      out += '\n\n你是执行成员，只处理自己名下的任务并向派活的负责会话上报。不得调用 dispatch/project/manage/role，不直接联系用户，也不能创建下级；需用户拍板以 kind=question 上报。\n用 orch_report：progress 只记重要里程碑（不唤醒负责人）；result 提交交付，必须附简短 message、可定位的 artifacts（产物路径/链接或结果）、verification（自测证据）与 risks（残余风险/未完成项）。result 只进入待验收，不能声称自己已经验收通过或任务已完成。验收未通过会带反馈唤醒你，在同一会话继续返工。遇阻用 blocked/question；执行问题用 error。\n本会话私有记忆/状态用 orch_memory / orch_state 或 orch_profile 管理，不自动上报，也不会进入兄弟会话。不要将临时过程写进工作区共享记忆；长期可复用角色经验用 orch_memory(action=propose) 提候选。发现用户可能偏好用 orch_profile(action=observePreference) 记候选，不能自行确认。不要修改其他会话角色卡。'
+      out += '\n\n你是执行成员，只处理自己名下的任务并向派活的负责会话上报。不得调用 dispatch/project/manage/role，不直接联系用户，也不能创建下级；需用户拍板以 kind=question 上报。\n用 orch_report：progress 只记重要里程碑（不唤醒负责人）；result 提交交付，必须附简短 message、可定位的 artifacts（产物路径/链接或结果）、verification（自测证据）与 risks（残余风险/未完成项）。result 必须是你本轮最后一个工作动作：提交收妥后普通执行工具冻结，只可幂等重申 result，不能再修改文件或运行命令；本轮结束封存后才通知负责人。result 只进入待验收，不能声称自己已经验收通过或任务已完成。验收未通过会解锁并带反馈唤醒你，在同一会话继续返工。执行中收到负责人补充时，立即在下一步核对并调整。遇阻用 blocked/question；执行问题用 error。\n本会话私有记忆/状态用 orch_memory / orch_state 或 orch_profile 管理，不自动上报，也不会进入兄弟会话。不要将临时过程写进工作区共享记忆；长期可复用角色经验用 orch_memory(action=propose) 提候选。发现用户可能偏好用 orch_profile(action=observePreference) 记候选，不能自行确认。不要修改其他会话角色卡。'
     }
     out += entityBase.renderContext(state.entities, { workspaceId: rec.workspaceId, sessionId: rec.id })
     return out
@@ -430,14 +438,16 @@ export function apply(ctx, config = {}) {
         // on every nested call. Do not rely on prompt text or on hiding the wrapper alone.
         rt.guardDispose = agent.ctx.tools.guard((exec) => {
           const n = String(exec && exec.name || '')
-          return COORDINATOR_ALLOW.has(n) ? undefined : { reason: '角色权限拒绝：总控只可调用编排调度工具；请用 orch_dispatch 分配执行工作。' }
+          return COORDINATOR_ALLOW.has(n) ? undefined : { reason: '角色权限拒绝：负责会话只可调用编排调度/受控只读核对工具；请用 orch_dispatch 分配执行工作。' }
         })
-        rt.restriction = agent.ctx.tools.restrict({ allow: ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status'] })
+        rt.restriction = agent.ctx.tools.restrict({ allow: ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect'] })
       } else {
         rt.guardDispose = agent.ctx.tools.guard((exec) => {
           const n = String(exec && exec.name || '')
+          const frozen = tasksFor(rec.id).some((t) => t.status === 'submitted' || t.submissionPending)
+          if (frozen) return ['run_code', 'orch_report'].includes(n) ? undefined : { reason: '交付已收妥：本轮普通执行工具已冻结，只能幂等重申 orch_report(kind=result)。请结束本轮，等待封存和验收。' }
           const forbidden = WORKER_FORBIDDEN.has(n) || /^subagent/i.test(n) || (/^orch_/.test(n) && !WORKER_ORCH_ALLOW.has(n))
-          return forbidden ? { reason: '角色权限拒绝：执行子会话不能创建下级、调用调度管理或直接联系用户；请用 orch_report 向总控上报。' } : undefined
+          return forbidden ? { reason: '角色权限拒绝：执行子会话不能创建下级、调用调度管理或直接联系用户；请用 orch_report 向负责会话上报。' } : undefined
         })
         rt.restriction = agent.ctx.tools.restrict({ deny: WORKER_DENY.slice() })
       }
@@ -518,74 +528,135 @@ export function apply(ctx, config = {}) {
     save()
     return getPublicState()
   }
-  function addTaskMessage(rec, task, header) {
-    return { id: randomUUID(), role: 'user', content: [{ type: 'text', text: header }], source: { kind: 'dsh-orchestrator', form: 'notice', summary: '调度台任务通知 ' + task.id } }
+  function addTaskMessage(rec, task, header, id) {
+    return { id: id || randomUUID(), role: 'user', content: [{ type: 'text', text: header }], source: { kind: 'dsh-orchestrator', form: 'notice', summary: String(task?.title || task?.id || '编排通知').slice(0, 160) } }
   }
-  function enqueue(from, to, taskId, kind, body) {
-    const item = { id: shortId('msg'), fromSessionId: from || null, toSessionId: to, taskId: taskId || null, kind, text: body, createdAt: now(), deliveredAt: null, readAt: null }
-    state.inbox.push(item)
-    if (state.inbox.length > 2000) state.inbox = state.inbox.slice(-2000)
-    save()
-    void deliverPending()
-    return item
+
+  function enqueue(fromSessionId, toSessionId, taskId, kind, text, options = {}) {
+    const msg = { id: shortId('msg'), fromSessionId, toSessionId, taskId: taskId || null, kind, text: String(text || ''), createdAt: now(), deliveredAt: null, readAt: null, messageId: null, mode: null, attempts: 0, sentAt: null, sentSeq: null, acknowledgedAt: null, acknowledgedSeq: null, droppedAt: null, retryAfter: null, hold: !!options.hold }
+    state.inbox.push(msg); if (state.inbox.length > 1000) state.inbox = state.inbox.slice(-1000)
+    save(); void deliverPending(); return msg
   }
+
+  // DSH records every inbox insertion, claim and cancellation in the session log.
+  // Fold those events instead of treating accept/followup as model consumption.
+  function receiptState(events, id) {
+    const queues = { 'next-turn': [], 'next-step': [] }; let seen = false, claimedSeq = null, droppedSeq = null;
+    for (const ev of events || []) {
+      if (ev.type !== 'agent/inbox/spliced' || !ev.data) continue;
+      const d = ev.data; const target = d.target === 'next-step' ? 'next-step' : 'next-turn'; const q = queues[target];
+      const start = Math.max(0, Math.min(q.length, Number(d.start) || 0)); const inserted = Array.isArray(d.inserted) ? d.inserted : [];
+      const removed = q.splice(start, Math.max(0, Number(d.removedCount) || 0), ...inserted.map(x => x.id));
+      if (removed.includes(id)) { seen = true; if (d.outcome === 'canceled') { droppedSeq = ev.seq; claimedSeq = null } else claimedSeq = ev.seq }
+      if (inserted.some(x => x.id === id)) { seen = true; claimedSeq = null; droppedSeq = null }
+    }
+    if (!seen) return { status: 'unknown', seq: null };
+    if (queues['next-turn'].includes(id) || queues['next-step'].includes(id)) return { status: 'pending', seq: null };
+    if (droppedSeq !== null) return { status: 'dropped', seq: droppedSeq };
+    return { status: claimedSeq === null ? 'unknown' : 'claimed', seq: claimedSeq };
+  }
+
+  // Read the native append-only queue events. A delivery is confirmed only after native
+  // claiming; a canceled/unsent item is retried with backoff. A claim is not proof that
+  // the model completed the task, but it does mean the runtime took ownership of it.
+  async function reconcileReceipts() {
+    let changed = false
+    for (const msg of state.inbox) {
+      if (!msg.deliveredAt || !msg.messageId || msg.acknowledgedAt || msg.cancelledAt) continue
+      const target = state.sessions[msg.toSessionId]
+      if (!target || target.kind === 'retired' || target.kind === 'legacy') { msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; changed = true; continue }
+      let live = ctx.agents.get(msg.toSessionId)
+      if (!live) { live = await ensureLive(msg.toSessionId); if (!live) continue }
+      const checkKey = msg.id + '|' + String(msg.sentAt)
+      if ((receiptChecks.get(checkKey) || 0) > Date.now()) continue
+      if (receiptChecks.size > 2048) receiptChecks.clear()
+      receiptChecks.set(checkKey, Date.now() + Math.max(20, Math.min(1000, state.config.deliveryRetryMs)))
+      try {
+        // Queue mutations are stateful splices, not independent insert/remove toggles.
+        // Reconstruct the pending queues from the beginning or an earlier claim hides later removals.
+        const r = receiptState(await live.session.readEvents(0), msg.messageId)
+        if (r.status === 'claimed') { msg.acknowledgedAt = now(); msg.acknowledgedSeq = r.seq || null; msg.droppedAt = null; msg.deliveryError = undefined; changed = true }
+        else if (r.status === 'dropped') {
+          const failures = Math.max(1, Number(msg.droppedCount) || 1); msg.droppedCount = failures
+          msg.droppedAt = now(); msg.deliveredAt = null; msg.acknowledgedAt = null; msg.deliveryError = 'DSH 丢弃了尚未执行的消息，将按退避重发'
+          msg.messageId = null; msg.mode = null; msg.sentAt = null; msg.sentSeq = null
+          msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); changed = true
+          audit('inbox-dropped', { inboxId: msg.id, to: msg.toSessionId, taskId: msg.taskId })
+        }
+      } catch (e) { msg.deliveryError = '核对回执失败：' + (e && e.message || String(e)); changed = true }
+    }
+    if (changed) save()
+  }
+
+  const INBOX_LABEL = { assigned: '任务已交办', result: '交付已封存，待验收', question: '等待你的澄清或判断', failure: '任务失败', instructed: '下一步补充', instruction: '负责人补充指示', user: '负责人发来的消息', timeout: '长时间没有活动', dependency: '前置依赖已满足', dependency_blocked: '前置依赖未完成' }
+
+  async function deliverPending() {
+    if (delivering || stopped) return; delivering = true;
+    try {
+      for (let pass = 0; pass < 5; pass++) {
+        await reconcileReceipts(); if (stopped) break;
+        const pending = state.inbox.filter(m => !m.deliveredAt && !m.cancelledAt && !m.acknowledgedAt && (!m.retryAfter || Date.parse(m.retryAfter) <= Date.now()));
+        let progressed = false;
+        for (const msg of pending) {
+          if (stopped) break;
+          const targetRec = state.sessions[msg.toSessionId]; if (!targetRec || targetRec.kind === 'retired' || targetRec.kind === 'legacy') { msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; save(); continue }
+          const task = msg.taskId ? state.tasks[msg.taskId] : null;
+          if (task && task.status === 'cancelled' && msg.kind !== 'cancelled') { msg.cancelledAt = now(); msg.cancelReason = '任务已取消'; save(); continue }
+          const agent = await ensureLive(msg.toSessionId); if (!agent) continue; configureAgent(agent, targetRec);
+          const useSteer = !!task && (msg.kind === 'instruction' || msg.kind === 'user') && ['worker', 'lead'].includes(targetRec.kind) && agent.status === 'running' && typeof agent.steer === 'function';
+          const label = INBOX_LABEL[msg.kind] || msg.kind; const header = useSteer ? `【下一步补充 · ${label} · 不必等当前任务结束】` : `【${label}】`;
+          const id = randomUUID(); const dm = addTaskMessage(targetRec, task || { id: msg.taskId }, header + '\n' + msg.text, id);
+          const before = Number(agent.session.seq) || 0;
+          try {
+            if (useSteer) agent.steer(dm); else if (typeof agent.followup === 'function') agent.followup(dm); else throw new Error('当前 Agent 不支持投递消息');
+            msg.messageId = id; msg.mode = useSteer ? 'steer' : 'followup'; msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sentSeq = before; msg.deliveredAt = now(); msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.retryAfter = null; msg.deliveryError = undefined; progressed = true; save();
+            watchAgent(msg.toSessionId, agent);
+          } catch (e) { const failures = Math.max(1, Number(msg.deliveryFailures) || 0) + 1; msg.deliveryFailures = failures; msg.deliveryError = e?.message || String(e); msg.retryAt = now(); msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); save() }
+        }
+        if (!progressed) break;
+      }
+    } catch (e) { log('deliverPending error', e?.message || String(e)) } finally { delivering = false; if (!stopped && state.inbox.some(m => !m.cancelledAt && ((!m.deliveredAt && !m.acknowledgedAt) || (m.deliveredAt && !m.acknowledgedAt && !m.droppedAt)))) { setTimeout(() => { void deliverPending() }, Math.max(20, state.config.deliveryRetryMs)).unref?.() } }
+  }
+
+  function tasksFor(sessionId) { return Object.values(state.tasks).filter((t) => t.sessionId === sessionId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) }
   async function ensureLive(sessionId) {
     let agent = ctx.agents.get(sessionId)
     const rec = state.sessions[sessionId]
     if (agent) { if (rec && rec.kind === 'coordinator' && state.preferences.onboarding.completed) await prepareCoordinator(agent, rec); else if (rec && rec.kind !== 'retired' && rec.kind !== 'legacy') configureAgent(agent, rec); return agent }
     if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') return undefined
-    try {
-      const resumed = await ctx.agents.resume({ resumeSessionId: sessionId })
-      agent = (resumed && resumed.agent) || ctx.agents.get(sessionId)
-      if (agent && resumed) {
-        const prior = runtime.get(sessionId)
-        if (!prior || prior.agent !== agent) runtime.set(sessionId, { agent, handle: resumed, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
-        else { prior.handle = resumed; prior.ownsAgent = true }
-      }
-    } catch (e) { warn('resume failed', sessionId, e && e.message || String(e)) }
-    agent = agent || ctx.agents.get(sessionId)
-    if (agent) { if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) await prepareCoordinator(agent, rec); else configureAgent(agent, rec) }
-    return agent
-  }
-  async function deliverPending() {
-    if (delivering || stopped) return
-    delivering = true
-    try {
-      for (let pass = 0; pass < 5; pass++) {
-        const pending = state.inbox.filter((m) => !m.deliveredAt)
-        if (!pending.length) break
-        let progressed = false
-        for (const msg of pending) {
-          if (stopped) return
-          const targetRec = state.sessions[msg.toSessionId]
-          if (!targetRec || targetRec.kind === 'retired' || targetRec.kind === 'legacy') { msg.deliveryError = '目标不是当前编排会话'; continue }
-          const agent = await ensureLive(msg.toSessionId)
-          if (!agent) { msg.deliveryError = '目标会话暂时没有可用代理'; continue }
-          configureAgent(agent, targetRec)
-          const label = { assigned: '任务分派', result: '待验收交付', question: '成员需要确认或补交付', failure: '子任务失败', progress: '进度', instruction: '负责会话指示', user: '用户指示' }[msg.kind] || '通知'
-          const prefix = msg.kind === 'assigned' ? '[调度台 · 新任务 ' + msg.taskId + ']\n' : '[调度台通知 · ' + label + ']\n这是来自' + (msg.fromSessionId ? '关联会话 ' + msg.fromSessionId + ' 的' : '') + '编排通知，不是新的用户消息。按角色卡处理；任务ID: ' + (msg.taskId || '-') + '\n'
-          try {
-            agent.followup(addTaskMessage(targetRec, { id: msg.taskId || msg.id }, prefix + msg.text))
-            msg.deliveredAt = now(); msg.deliveryError = undefined; progressed = true
-            save(); watchAgent(msg.toSessionId, agent)
-          } catch (e) { msg.deliveryError = e && e.message || String(e); warn('deliver failed', msg.toSessionId, msg.deliveryError) }
+    if (resuming.has(sessionId)) return resuming.get(sessionId)
+    const pending = (async () => {
+      let a = ctx.agents.get(sessionId)
+      try {
+        const resumed = await ctx.agents.resume({ resumeSessionId: sessionId })
+        a = a || (resumed && resumed.agent) || ctx.agents.get(sessionId)
+        if (a && resumed) {
+          const prior = runtime.get(sessionId)
+          if (!prior || prior.agent !== a) runtime.set(sessionId, { agent: a, handle: resumed, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined, watching: false })
+          else { prior.handle = resumed; prior.ownsAgent = true }
         }
-        if (!progressed) break
-      }
-    } finally { delivering = false }
+      } catch (e) { warn('resume failed', sessionId, e && e.message || String(e)) }
+      a = a || ctx.agents.get(sessionId)
+      if (a) { if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) await prepareCoordinator(a, rec); else configureAgent(a, rec) }
+      return a
+    })()
+    resuming.set(sessionId, pending)
+    try { return await pending } finally { if (resuming.get(sessionId) === pending) resuming.delete(sessionId) }
   }
-  function tasksFor(sessionId) { return Object.values(state.tasks).filter((t) => t.sessionId === sessionId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) }
+
   function runningTask(sessionId) { const ts = tasksFor(sessionId).filter((t) => t.status === 'running'); return ts[ts.length - 1] }
   function updateParentSummary(task, status) {
     const parent = state.sessions[task.parentSessionId]
     if (parent) { parent.lastUpdateAt = now(); parent.lastUpdate = task.title + ': ' + status }
   }
+  function clearSubmission(task) { task.submissionPending = undefined; task.result = undefined; task.delivery = undefined; task.submittedAt = undefined; task.sealedAt = undefined }
   function retryOrFail(task, detail) {
     task.error = String(detail || '未知错误').slice(0, 8000)
     updateParentSummary(task, task.error)
     if (task.status === 'cancelled') return
+    clearSubmission(task)
     if ((task.retries || 0) < state.config.maxRetries) {
-      task.retries = (task.retries || 0) + 1; task.status = 'queued'; task.updatedAt = now(); task.result = undefined; task.baselineSeq = undefined
+      task.retries = (task.retries || 0) + 1; task.status = 'queued'; task.updatedAt = now(); task.baselineSeq = undefined; task.lastActivityAt = undefined; task.timeoutNotifiedAt = undefined
       save(); audit('task-auto-retry', task.id + ' retry#' + task.retries + ' ' + task.error)
       // Transient auto-retries stay in the task record; do not spend lead context on each attempt.
       void kickScheduler()
@@ -593,6 +664,7 @@ export function apply(ctx, config = {}) {
       task.status = 'failed'; task.updatedAt = now(); task.completedAt = now(); save()
       audit('task-failed', task.id + ' ' + task.error)
       enqueue(task.sessionId, task.parentSessionId, task.id, 'failure', '任务「' + task.title + '」最终失败（已重试 ' + (task.retries || 0) + ' 次）。' + task.error)
+      dependencyBlocked(task, '前置任务执行失败，需要负责会话决定重试或取消。')
     }
   }
   async function startTask(task) {
@@ -608,10 +680,10 @@ export function apply(ctx, config = {}) {
     if (agent.status === 'running') return
     configureAgent(agent, rec)
     try { await applyModelForTask(agent, rec, task) } catch (e) { const msg = e && e.message || String(e); retryOrFail(task, '无法选择任务模型: ' + msg); return }
-    task.status = 'running'; task.startedAt = now(); task.updatedAt = now(); task.baselineSeq = agent.session.seq; task.error = undefined
+    task.status = 'running'; task.startedAt = task.startedAt || now(); task.updatedAt = now(); task.baselineSeq = agent.session.seq; task.error = undefined; task.lastActivityAt = now(); task.lastActivitySeq = agent.session.seq; task.timeoutNotifiedAt = undefined; clearSubmission(task); task.completedAt = undefined
     updateParentSummary(task, 'running'); save(); audit('task-start', task.id + ' ' + task.sessionId)
     const proj = state.projects[task.projectId]
-    enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (proj ? '\n项目：' + proj.title + (proj.brief ? '\n项目背景：' + proj.brief : '') + (proj.acceptance ? '\n项目验收口径：' + proj.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 提交结构化交付，等待负责会话验收；result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
+    enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (proj ? '\n项目：' + proj.title + (proj.brief ? '\n项目背景：' + proj.brief : '') + (proj.acceptance ? '\n项目验收口径：' + proj.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后一个工作动作提交结构化交付；提交后工具冻结，结束本轮等待负责会话验收，不要轮询。result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
   }
   async function kickScheduler() {
     if (scheduling || stopped) return
@@ -623,6 +695,9 @@ export function apply(ctx, config = {}) {
       for (const task of queued) {
         if (running >= limit) break
         if (!task.parentSessionId || (!state.sessions[task.parentSessionId] && task.manual !== true)) continue
+        // Waiting dependencies must all reach accepted completion before work starts.
+        const deps = Array.isArray(task.dependsOn) ? task.dependsOn : []
+        if (deps.some((id) => !state.tasks[id] || state.tasks[id].status !== 'completed')) continue
         running++
         await startTask(task)
       }
@@ -641,6 +716,18 @@ export function apply(ctx, config = {}) {
       else void deliverPending()
     }).catch((e) => { rt.watching = false; warn('idle watch failed', sessionId, e && e.message || String(e)) })
   }
+  function deliveryPacket(task) {
+    const d = task.delivery
+    return '任务「' + task.title + '」的交付已封存，等待验收（不是已完成）。\n摘要：' + d.summary + (d.artifacts.length ? '\n产物：' + d.artifacts.join('；') : '') + (d.verification ? '\n自测证据：' + d.verification : '\n自测证据：未提供') + (d.risks ? '\n残余风险：' + d.risks : '') + '\n请核对摘要与验收标准；需要只读核对产物用 orch_inspect(taskId=\'' + task.id + '\', action=stat/read/hash)。确认后用 orch_manage(accept/reject, taskId=' + task.id + ', note=...)。'
+  }
+  function sealSubmission(task, reason = 'idle') {
+    if (!task || !task.submissionPending || task.status !== 'running') return false
+    const body = task.submissionPending.result
+    task.status = 'submitted'; task.sealedAt = now(); task.updatedAt = now(); task.completedAt = undefined; task.submissionPending = undefined; task.lastActivityAt = task.lastActivityAt || now()
+    updateParentSummary(task, 'submitted'); save(); audit('task-submission-sealed', task.id + ' via ' + reason)
+    enqueue(task.sessionId, task.parentSessionId, task.id, 'result', deliveryPacket(task))
+    return true
+  }
   async function settleIdle(sessionId, agent) {
     const rec = state.sessions[sessionId]
     if (!rec || rec.kind !== 'worker') return
@@ -657,11 +744,14 @@ export function apply(ctx, config = {}) {
     // Only a turn that still owns a running attempt may trigger automatic retry.
     // If the member already reported an error and the task was re-queued/reviewed/cancelled,
     // its trailing turn/end error belongs to the finished attempt and must not count again.
+    if (agent.status === 'running') { watchAgent(sessionId, agent); return }
     if (failure) { if (task.status === 'running') retryOrFail(task, '模型回合失败: ' + failure); return }
     if (task.status !== 'running') return
+    // A delivery is visible to the lead only after its tools are frozen and its turn has ended.
+    if (task.submissionPending) { sealSubmission(task, 'turn-idle'); return }
     // A normal chat ending is NOT a structured delivery and never earns completion.
     // Keep the raw transcript in the worker session; wake the lead with only a compact exception.
-    task.status = 'needs_report'; task.updatedAt = now(); task.needsReportAt = now(); rec.updatedAt = now(); updateParentSummary(task, 'needs_report'); save(); audit('task-needs-report', task.id)
+    task.status = 'needs_report'; task.updatedAt = now(); task.needsReportAt = now(); task.lastActivityAt = now(); rec.updatedAt = now(); updateParentSummary(task, 'needs_report'); save(); audit('task-needs-report', task.id)
     enqueue(sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」执行回合已结束，但没有提交 orch_report(kind=result)。当前为待补交付，不算完成。请用 orch_manage message 要求同一成员补交结构化摘要，或取消该任务。')
   }
   function normalizeDelivery(args, summary) {
@@ -682,21 +772,21 @@ export function apply(ctx, config = {}) {
     if (!task) task = tasksFor(caller).reverse().find((t) => ['running', 'needs_report', 'blocked', 'submitted'].includes(t.status)) || tasksFor(caller).reverse()[0]
     if (!task || task.sessionId !== caller) throw new Error('没有可上报的已分配任务')
     if (task.status === 'cancelled') throw new Error('任务已取消，不能再上报')
+    if (task.submissionPending) {
+      if (kind === 'result') return { ok: true, taskId: task.id, status: 'running', verdict: 'pending', idempotent: true, message: '交付已收妥，等待本轮结束封存；不能继续执行普通工具。' }
+      throw new Error('交付已收妥、本轮即将封存，不能再改变任务状态；请等待验收。')
+    }
     if (['completed', 'submitted'].includes(task.status) && kind === 'result') return clone({ ok: true, taskId: task.id, status: task.status, verdict: task.review && task.review.verdict || 'pending', idempotent: true })
     if (task.status === 'completed') throw new Error('任务已经验收完成，不能重新提交；如需新工作请由负责会话新建任务')
     if (task.status === 'submitted') throw new Error('交付已提交待验收，不能改变任务状态；请等待负责会话明确接受或打回')
-    if (kind === 'result' && ['queued', 'failed'].includes(task.status)) throw new Error('任务当前不在可提交状态：' + task.status)
-    if (['progress', 'blocked', 'question', 'error'].includes(kind) && ['queued', 'failed', 'needs_report'].includes(task.status)) throw new Error('任务当前没有可上报的执行回合：' + task.status)
-    task.updatedAt = now()
+    if (kind === 'result' && ['queued', 'failed', 'waiting', 'needs_report', 'blocked'].includes(task.status)) throw new Error('任务当前不在可提交状态：' + task.status)
+    if (['progress', 'blocked', 'question', 'error'].includes(kind) && ['queued', 'failed', 'needs_report', 'waiting'].includes(task.status)) throw new Error('任务当前没有可上报的执行回合：' + task.status)
+    task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
     if (kind === 'progress') { task.lastProgress = body.slice(0, 3000); rec.updatedAt = now(); save(); audit('task-progress', task.id + ' ' + body.length + 'ch'); return { ok: true, taskId: task.id, status: task.status, wake: false } }
     else if (kind === 'result') {
-      if (task.status === 'cancelled' || task.status === 'failed') throw new Error('任务已结束，不能提交交付')
-      task.delivery = normalizeDelivery(args, body)
-      task.status = 'submitted'; task.result = body; task.submittedAt = now(); task.completedAt = undefined; rec.lastSummary = body.slice(0, 1200); rec.updatedAt = now(); updateParentSummary(task, 'submitted'); save(); audit('task-report-submitted', task.id + ' ' + body.length + 'ch')
-      const d = task.delivery
-      const packet = '任务「' + task.title + '」已提交交付，等待验收（不是已完成）。\n摘要：' + d.summary + (d.artifacts.length ? '\n产物：' + d.artifacts.join('；') : '') + (d.verification ? '\n自测证据：' + d.verification : '\n自测证据：未提供') + (d.risks ? '\n残余风险：' + d.risks : '') + '\n请负责会话核对摘要与验收标准，然后 orch_manage(accept/reject, taskId=' + task.id + ', note)。'
-      enqueue(caller, task.parentSessionId, task.id, 'result', packet)
-      return { ok: true, taskId: task.id, status: 'submitted', verdict: 'pending', message: '交付已提交，尚待负责会话验收；现在不能声称验收通过。' }
+      if (task.status !== 'running') throw new Error('只有运行中的任务可以提交交付：' + task.status)
+      task.delivery = normalizeDelivery(args, body); task.result = body; task.submittedAt = now(); task.submissionPending = { result: body, receivedAt: task.submittedAt }; rec.lastSummary = body.slice(0, 1200); rec.updatedAt = now(); updateParentSummary(task, '交付已收妥，封存中'); save(); audit('task-submission-received', task.id + ' ' + body.length + 'ch')
+      return { ok: true, taskId: task.id, status: 'running', submission: 'awaiting-seal', verdict: 'pending', message: '交付已收妥，普通执行工具已冻结。请立刻结束本轮，不再执行普通工具；封存后负责会话会收到通知。' }
     }
     else if (kind === 'blocked' || kind === 'question') { task.status = 'blocked'; task.blocker = body; rec.lastSummary = body.slice(0, 1000); rec.updatedAt = now(); updateParentSummary(task, 'blocked'); save(); audit('task-blocked', task.id); enqueue(caller, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」需要确认/存在阻塞。\n' + body) }
     else { task.lastProgress = body.slice(0, 3000); rec.updatedAt = now(); retryOrFail(task, body) }
@@ -767,9 +857,12 @@ export function apply(ctx, config = {}) {
     if (!modelPolicy()) throw new Error('请先在调度台完成首次模型与 DSH 预设偏好设置，再分派任务')
     const title = text(args.title, 120)
     const brief = text(args.brief || args.description, 30000)
+    let requestedDeps = Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : []
+    requestedDeps = [...new Set(requestedDeps.filter(Boolean))]; if (requestedDeps.length > 16) throw new Error('一个任务最多依赖 16 个前置任务')
     let project
     if (args.projectId) { project = state.projects[String(args.projectId)]; if (!project || project.ownerSessionId !== caller) throw new Error('找不到你负责的该项目；先用 orch_project(create 或 list) 建立或选择自己的项目') }
     else { const at = now(); const autoId = shortId('proj'); project = state.projects[autoId] = { id: autoId, title, brief: optionalText(args.projectBrief, 12000) || brief, acceptance: optionalText(args.acceptance, 8000), status: 'open', ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at, autoCreated: true } }
+    for (const depId of requestedDeps) { const dep = state.tasks[depId]; if (!dep || dep.projectId !== project.id || !ownsTask(caller, dep)) throw new Error('依赖必须是同一项目、由你负责的已有任务：' + depId); if (['failed', 'cancelled'].includes(dep.status)) throw new Error('前置任务已失败/取消，不能作为新的依赖：' + depId) }
     const requested = optionalText(args.sessionId, 100)
     let roleKey = optionalText(args.roleRef, 80)
     if (requested) {
@@ -788,13 +881,13 @@ export function apply(ctx, config = {}) {
     const sessionRec = allocated.sessionRec
     sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.updatedAt = now()
     const rt = runtime.get(sessionRec.id); if (rt) refreshPrompt(rt.agent, sessionRec)
-    const at = now(); const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: 'queued', retries: 0, reasoningEffort: selectedEffort, createdAt: at, updatedAt: at }
+    const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed'); const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, createdAt: at, updatedAt: at }
     state.tasks[task.id] = task; project.status = 'in_progress'; project.updatedAt = at
     parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title
     save(); audit('task-created', task.id + ' ' + title + ' -> ' + task.roleRef + '/' + (sessionRec.seat || 1) + '席 ' + sessionRec.id + (allocated.workspaceCreated ? ' [new-role-workspace]' : '') + (allocated.seatCreated ? ' [new-seat]' : ' [reused-seat]'))
     void kickScheduler()
     const reuse = allocated.seatCreated ? '已为忙碌角色追加持久席位 ' + sessionRec.name : '已复用空闲席位 ' + sessionRec.name
-    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: 'queued', message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变角色或席位名称。已进入调度队列。' }
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变角色或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
   }
   async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort) {
     const role = state.roles[roleKey]
@@ -1104,6 +1197,37 @@ export function apply(ctx, config = {}) {
     if (['confirmPreference', 'rejectPreference', 'removePreference'].includes(action)) throw new Error('偏好候选的确认、驳回与删除由用户亲自决定，请在调度台处理')
     throw new Error('未知档案动作：' + action)
   }
+  function releaseDependents(upstream) {
+    if (!upstream || upstream.status !== 'completed') return
+    let touched = false; let queuedAny = false
+    for (const t of Object.values(state.tasks)) {
+      if (!Array.isArray(t.waitingFor) || !t.waitingFor.includes(upstream.id)) continue
+      t.waitingFor = t.waitingFor.filter((id) => id !== upstream.id)
+      if (Array.isArray(t.dependencyWarnedFor)) t.dependencyWarnedFor = t.dependencyWarnedFor.filter((id) => id !== upstream.id)
+      if (!t.dependencyWarnedFor || !t.dependencyWarnedFor.length) t.dependencyWarning = undefined
+      touched = true
+      if (t.status === 'waiting' && t.waitingFor.length === 0) {
+        t.status = 'queued'; t.updatedAt = now(); t.lastActivityAt = undefined; t.timeoutNotifiedAt = undefined; taskActivityReset(t)
+        audit('dependency-ready', t.id + ' after ' + upstream.id); queuedAny = true
+        enqueue(t.sessionId, t.parentSessionId, t.id, 'dependency', '前置任务「' + upstream.title + '」已验收通过，下游任务「' + t.title + '」已满足全部依赖并自动入队。无需手动启动；后续执行结果会再唤醒你。')
+      }
+    }
+    if (touched) save(); if (queuedAny) void kickScheduler()
+  }
+  function dependencyBlocked(upstream, why) {
+    if (!upstream) return
+    for (const t of Object.values(state.tasks)) {
+      if (t.status !== 'waiting' || !Array.isArray(t.waitingFor) || !t.waitingFor.includes(upstream.id)) continue
+      t.dependencyWarnedFor = Array.isArray(t.dependencyWarnedFor) ? t.dependencyWarnedFor : []
+      if (t.dependencyWarnedFor.includes(upstream.id)) continue
+      t.dependencyWarnedFor.push(upstream.id); t.dependencyWarning = '前置任务「' + upstream.title + '」未完成：' + why; t.updatedAt = now(); audit('dependency-blocked', t.id + ' due ' + upstream.id)
+      enqueue(t.sessionId, t.parentSessionId, t.id, 'dependency_blocked', '下游任务「' + t.title + '」仍在等待前置任务「' + upstream.title + '」。' + why + ' 可选择重试/恢复该前置，或取消不再需要的下游任务。')
+    }
+  }
+  function taskActivityReset(task) { task.lastActivityAt = task.status === 'running' ? now() : undefined; task.timeoutNotifiedAt = undefined }
+  function clearRetryWarnings(taskId) { let touched = false; for (const t of Object.values(state.tasks)) { if (Array.isArray(t.dependencyWarnedFor) && t.dependencyWarnedFor.includes(taskId)) { t.dependencyWarnedFor = t.dependencyWarnedFor.filter((id) => id !== taskId); if (!t.dependencyWarnedFor.length) t.dependencyWarning = undefined; touched = true } } if (touched) save() }
+  function prepareRetry(task) { clearSubmission(task); task.retries = 0; task.error = undefined; task.review = undefined; task.completedAt = undefined; task.baselineSeq = undefined; task.blocker = undefined; task.needsReportAt = undefined; task.lastProgress = undefined; task.updatedAt = now(); task.waitingFor = (Array.isArray(task.dependsOn) ? task.dependsOn : []).filter((id) => !state.tasks[id] || state.tasks[id].status !== 'completed'); task.status = task.waitingFor.length ? 'waiting' : 'queued'; taskActivityReset(task); clearRetryWarnings(task.id) }
+
   async function manage(caller, args) {
     const c = caller === 'user' ? { id: 'user', kind: 'coordinator', workspaceId: state.mainWorkspaceId, name: '用户' } : state.sessions[caller]
     if (!c || c.kind !== 'coordinator' || c.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前项目负责会话可以验收或管理成员')
@@ -1112,46 +1236,50 @@ export function apply(ctx, config = {}) {
       if (caller === 'user') throw new Error('请在调度台选择任务发送补充指示')
       const id = String(args.sessionId || ''); const rec = descendant(id, caller) ? state.sessions[id] : null; if (!rec) throw new Error('只能给本项目下属成员发送指示')
       const body = text(args.message, 20000)
-      const task = runningTask(id) || tasksFor(id).reverse().find((t) => ['blocked', 'needs_report'].includes(t.status))
+      const history = tasksFor(id).reverse()
+      if (history.some((t) => t.submissionPending || (t.status === 'submitted' && !t.sealedAt))) throw new Error('成员交付已收妥，正在封存；不能再插入修改。请等待封存后使用 orch_manage accept/reject。')
+      if (history.some((t) => t.status === 'submitted')) throw new Error('成员已有交付待验收；请用 orch_manage accept 或 reject 给出验收结论，不能绕过验收继续下达修改。')
+      const task = runningTask(id) || history.find((t) => ['blocked', 'needs_report'].includes(t.status))
       if (task && ['blocked', 'needs_report'].includes(task.status)) {
         // Continue the SAME member and preserve its private context. The watcher starts only
-        // after deliverPending queues this followup, never against the idle old round.
+        // after deliverPending queues this message, never against the idle old round.
         const prior = task.status
-        task.status = 'running'; task.blocker = undefined; task.needsReportAt = undefined; task.updatedAt = now()
+        task.status = 'running'; task.blocker = undefined; task.needsReportAt = undefined; task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
         try { const current = await ensureLive(id); if (current) task.baselineSeq = current.session.seq } catch (e) { warn('resume report failed', id, e && e.message || String(e)) }
         save(); audit('member-resumed', task.id + ' from=' + prior)
       }
+      // If the member is still running, deliverPending sends ordinary leader input with steer.
       enqueue(caller, id, task && task.id, 'instruction', body)
       audit('instruction', caller + ' -> ' + id); return { ok: true, sessionId: id }
     }
     if (action === 'retry') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
-      if (['running', 'queued', 'submitted', 'completed'].includes(task.status)) throw new Error('任务正在执行、待验收或已验收；返工请用 reject 保留同一成员上下文')
-      task.status = 'queued'; task.retries = 0; task.error = undefined; task.result = undefined; task.delivery = undefined; task.submittedAt = undefined; task.review = undefined; task.baselineSeq = undefined; task.blocker = undefined; task.needsReportAt = undefined; task.lastProgress = undefined; task.updatedAt = now(); save(); audit('task-manual-retry', task.id); void kickScheduler(); return { ok: true, taskId: task.id, status: 'queued' }
+      if (['running', 'queued', 'waiting', 'submitted', 'completed'].includes(task.status)) throw new Error('任务正在执行、等待依赖、排队、待验收或已验收；返工请用 reject 保留同一成员上下文')
+      prepareRetry(task); save(); audit('task-manual-retry', task.id); if (task.status === 'queued') void kickScheduler(); return { ok: true, taskId: task.id, status: task.status, ...(task.waitingFor.length ? { waitingFor: task.waitingFor } : {}) }
     }
     if (action === 'cancel') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
       if (['completed', 'cancelled'].includes(task.status)) throw new Error('任务已经结束')
-      task.status = 'cancelled'; task.updatedAt = now(); task.result = '已由负责会话取消'; save(); audit('task-cancel', task.id + ' ' + String(task.sessionId || ''))
+      clearSubmission(task); task.status = 'cancelled'; task.updatedAt = now(); task.result = '已由负责会话取消'; save(); audit('task-cancel', task.id + ' ' + String(task.sessionId || '')); dependencyBlocked(task, '前置任务已取消，保持等待；请重试该前置或取消下游。')
       const live = ctx.agents.get(task.sessionId); if (live && live.status === 'running') { try { live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent failed', task.sessionId, e && e.message || String(e)) } }
       return { ok: true, taskId: task.id, status: 'cancelled' }
     }
     if (action === 'accept' || action === 'reject') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
-      if (task.status !== 'submitted') throw new Error('只能验收已提交待验收（submitted）的任务，当前状态：' + task.status)
+      if (task.submissionPending || task.status !== 'submitted' || !task.sealedAt) throw new Error('只能验收已封存的通知交付（submitted + sealedAt），当前状态：' + task.status + (task.submissionPending || task.status === 'submitted' ? '（仍在封存）' : ''))
       if (!task.delivery) throw new Error('任务缺少结构化交付，不能验收')
       const note = action === 'accept' ? optionalText(args.note || args.reason || args.message, 4000) : text(args.note || args.reason || args.message, 4000)
       const at = now(); const review = { verdict: action === 'accept' ? 'accepted' : 'rejected', note, at, by: caller, submissionAt: task.submittedAt }
       task.updatedAt = at; task.reviews = Array.isArray(task.reviews) ? task.reviews : []; if (task.review) task.reviews.push(task.review); task.review = review; const project = state.projects[task.projectId]; if (project) { project.updatedAt = at }
       if (action === 'accept') {
-        task.status = 'completed'; task.completedAt = at; updateParentSummary(task, 'accepted'); save(); audit('task-accepted', task.id + ' by ' + caller)
+        task.status = 'completed'; task.completedAt = at; updateParentSummary(task, 'accepted'); save(); audit('task-accepted', task.id + ' by ' + caller); releaseDependents(task)
         return { ok: true, taskId: task.id, status: 'completed', verdict: 'accepted', review }
       }
-      // Rejection returns to the SAME member and keeps the same task, workspace, role and private context.
-      task.status = 'running'; task.completedAt = undefined; task.submittedAt = undefined; task.result = undefined; task.lastProgress = '验收反馈：' + note.slice(0, 1000); task.updatedAt = at
-      const agent = await ensureLive(task.sessionId); if (!agent) { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); return { ok: false, taskId: task.id, status: 'failed', review } }
+      // Rejection returns to the SAME member, unlocks its tools, and keeps its private context.
+      clearSubmission(task); task.status = 'running'; task.completedAt = undefined; task.lastProgress = '验收反馈：' + note.slice(0, 1000); task.updatedAt = at; task.lastActivityAt = at; task.timeoutNotifiedAt = undefined
+      const agent = await ensureLive(task.sessionId); if (!agent) { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
       configureAgent(agent, state.sessions[task.sessionId]); task.baselineSeq = agent.session.seq; updateParentSummary(task, '返工中'); save(); audit('task-rejected', task.id + ' by ' + caller)
-      enqueue(caller, task.sessionId, task.id, 'instruction', '验收未通过，请在同一会话继续返工，完成后重新用 orch_report(kind=result, artifacts, verification, risks) 提交。\n负责会话验收意见：' + note)
+      enqueue(caller, task.sessionId, task.id, 'instruction', '验收未通过，已解锁工具，请在同一会话继续返工，完成后重新用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后工作动作提交。\n负责会话验收意见：' + note)
       return { ok: true, taskId: task.id, status: 'running', verdict: 'rejected', review, sameSessionId: task.sessionId }
     }
     if (action === 'rename') {
@@ -1164,8 +1292,100 @@ export function apply(ctx, config = {}) {
     }
     throw new Error('未知管理动作；可用：message / retry / cancel / accept / reject / rename')
   }
+
+  // v0.4: controlled, read-only inspection of sealed deliveries. Never accepts arbitrary paths.
+  function withinRoot(child, root) { const rel = path.relative(root, child); return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) }
+  function selectInspectArtifact(task, args) {
+    const list = Array.isArray(task.delivery && task.delivery.artifacts) ? task.delivery.artifacts : []
+    if (!list.length) throw new Error('该交付没有声明可只读核对的本地产物；请根据摘要、自测证据与风险验收，或退回补充产物。')
+    let index
+    if (args.index !== undefined && args.index !== null && args.index !== '') index = Number(args.index)
+    else if ((typeof args.artifact === 'number' && Number.isInteger(args.artifact)) || (typeof args.artifact === 'string' && /^\d+$/.test(args.artifact.trim()))) index = Number(args.artifact)
+    else if (typeof args.artifact === 'string' && args.artifact.trim()) index = list.indexOf(args.artifact.trim())
+    else if (list.length === 1) index = 0
+    else throw new Error('交付声明了多个产物，请用 artifact 指定清单中的索引（从 0 开始）或精确条目。')
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) throw new Error('artifact 不在本次交付声明的清单中；不能读取任意路径或未声明文件。')
+    const entry = String(list[index] || '').trim()
+    if (!entry || entry.includes('\0') || /[*?\[\]{}]/.test(entry) || /^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) throw new Error('仅支持已声明的本地文件条目，不支持链接、通配符或 URL。')
+    const rootText = state.workspaces[task.workspaceId] && state.workspaces[task.workspaceId].diskPath
+    if (!rootText) throw new Error('找不到此任务的角色工作区根目录。')
+    let root
+    try { root = fs.realpathSync(rootText) } catch { throw new Error('角色工作区根目录不存在或不可访问。') }
+    const lexical = path.resolve(root, entry)
+    if (!withinRoot(lexical, root)) throw new Error('产物条目必须是此角色工作区根目录内的文件，不能越出工作区。')
+    let real
+    try { real = fs.realpathSync(lexical) } catch { throw new Error('声明的产物不存在或不可访问。') }
+    if (!withinRoot(real, root)) throw new Error('产物实际指向工作区之外，已拒绝核对。')
+    return { index, entry, root, path: real }
+  }
+  async function inspectDelivery(caller, args) {
+    const rec = state.sessions[caller]
+    if (!rec || rec.kind !== 'coordinator' || rec.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前主工作区的项目负责会话可以使用受控只读核对。')
+    const task = state.tasks[String(args.taskId || '')]
+    if (!ownsTask(caller, task)) throw new Error('任务不存在或不属于你的项目。')
+    if (task.status !== 'submitted' || task.submissionPending || !task.sealedAt || !task.delivery) throw new Error('只能核对已收妥并封存、等待验收的交付。')
+    const action = String(args.action || '')
+    if (!['stat', 'read', 'hash'].includes(action)) throw new Error('只读核对仅支持 stat / read / hash。')
+    const selected = selectInspectArtifact(task, args)
+    const st = await fs.promises.stat(selected.path)
+    const base = { ok: true, taskId: task.id, action, artifact: selected.entry, artifactIndex: selected.index }
+    if (action === 'stat') return { ...base, kind: st.isFile() ? 'file' : st.isDirectory() ? 'directory' : 'other', size: st.size, modifiedAt: new Date(st.mtimeMs).toISOString() }
+    if (!st.isFile()) throw new Error('只能读取或校验普通文件；目录仅支持 stat。')
+    if (action === 'hash') {
+      const h = createHash('sha256'); for await (const chunk of fs.createReadStream(selected.path)) h.update(chunk)
+      return { ...base, algorithm: 'sha256', sha256: h.digest('hex'), totalBytes: st.size }
+    }
+    const offset = args.offset === undefined ? 0 : Number(args.offset)
+    if (!Number.isInteger(offset) || offset < 0) throw new Error('offset 必须是非负整数（字节）。')
+    const length = args.length === undefined ? 16384 : Number(args.length)
+    if (!Number.isInteger(length) || length < 1 || length > 32768) throw new Error('length 必须是 1 到 32768 之间的整数（字节）。')
+    if (offset >= st.size && st.size > 0) throw new Error('offset 超出文件长度。')
+    const buf = Buffer.alloc(Math.min(length, Math.max(0, st.size - offset)))
+    const handle = await fs.promises.open(selected.path, 'r')
+    let bytesRead = 0
+    try { if (buf.length) ({ bytesRead } = await handle.read(buf, 0, buf.length, offset)) } finally { await handle.close() }
+    const piece = buf.subarray(0, bytesRead)
+    if (piece.includes(0)) throw new Error('产物是二进制文件；请用 hash 校验，或退回让成员提供文本摘要。')
+    const decoded = new TextDecoder('utf-8', { fatal: false }).decode(piece)
+    if (decoded.includes('\uFFFD')) throw new Error('产物不是可安全摘录的 UTF-8 文本；请用 hash 校验。')
+    let controls = 0; for (const ch of decoded) { const c = ch.codePointAt(0); if ((c < 32 && c !== 9 && c !== 10 && c !== 13) || c === 127) controls++ }
+    if (controls > Math.max(2, decoded.length * 0.02)) throw new Error('产物包含较多二进制控制字符；请用 hash 校验。')
+    return { ...base, offset, bytesRead, totalBytes: st.size, truncated: offset + bytesRead < st.size, text: decoded }
+  }
+  const ACTIVITY_EVENTS = new Set(['assistant/message', 'tool/call', 'tool/result'])
+  async function checkTaskInactivity(task) {
+    if (stopped || task.status !== 'running' || task.submissionPending) return false
+    const live = ctx.agents.get(task.sessionId)
+    if (!live) return false
+    const since = Number.isFinite(task.lastActivitySeq) ? task.lastActivitySeq : (Number(task.baselineSeq) || 0)
+    let maxSeq = since
+    try { for (const ev of await live.session.readEvents(since)) { if (ACTIVITY_EVENTS.has(ev.type) && Number(ev.seq) > maxSeq) maxSeq = Number(ev.seq) } } catch (e) { warn('activity read failed', task.id, e && e.message || String(e)); return false }
+    let touched = false
+    if (maxSeq > since) { task.lastActivitySeq = maxSeq; task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined; task.updatedAt = now(); touched = true }
+    const last = Date.parse(task.lastActivityAt || task.startedAt || task.updatedAt || now()) || Date.now()
+    const limit = state.config.inactivityTimeoutMs || 600000
+    if (Date.now() - last >= limit && !task.timeoutNotifiedAt) {
+      task.timeoutNotifiedAt = now(); task.updatedAt = now(); touched = true
+      const minutes = Math.max(1, Math.round(limit / 60000))
+      const parent = state.sessions[task.parentSessionId]
+      if (parent && parent.kind === 'coordinator' && !parent.retiredAt) enqueue(task.sessionId, parent.id, task.id, 'timeout', '任务「' + task.title + '」已 ' + minutes + ' 分钟没有新的模型或工具活动，可能卡住。成员会话仍保留运行，不会自动取消或重试。可以用 orch_status 或 orch_manage(accept/reject/message/cancel) 决定后续；不要盲目重复派工。')
+      audit('task-inactivity-timeout', task.id)
+    }
+    return touched
+  }
+  async function recoverRunningTasks() {
+    for (const task of Object.values(state.tasks)) {
+      if (stopped) return
+      if (task.status !== 'running' || task.submissionPending) continue
+      try {
+        const live = await ensureLive(task.sessionId)
+        if (live) { watchAgent(task.sessionId, live); if (await checkTaskInactivity(task)) save() }
+      } catch (e) { warn('recover running task failed', task.id, e && e.message || String(e)) }
+    }
+  }
+
   function compactTask(t) {
-    return { id: t.id, projectId: t.projectId || null, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, retries: t.retries || 0, updatedAt: t.updatedAt, ...(t.lastProgress ? { lastProgress: String(t.lastProgress).slice(0, 320) } : {}), ...(t.error ? { error: String(t.error).slice(0, 500) } : {}), ...(t.blocker ? { blocker: String(t.blocker).slice(0, 1000) } : {}), ...(t.status === 'submitted' && t.delivery ? { delivery: { summary: t.delivery.summary.slice(0, 1800), artifacts: t.delivery.artifacts.slice(0, 6), verification: t.delivery.verification.slice(0, 600), risks: t.delivery.risks.slice(0, 500) } } : {}) }
+    return { id: t.id, projectId: t.projectId || null, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, retries: t.retries || 0, updatedAt: t.updatedAt, dependsOn: t.dependsOn || [], waitingFor: (t.waitingFor || []).filter((id) => state.tasks[id] && state.tasks[id].status !== 'completed'), sealed: !!t.sealedAt, submissionPending: !!t.submissionPending, sealedAt: t.sealedAt || null, submittedAt: t.submittedAt || null, completedAt: t.completedAt || null, activity: { lastActivityAt: t.lastActivityAt || null, timeoutNotifiedAt: t.timeoutNotifiedAt || null, inactivityTimeoutMs: state.config.inactivityTimeoutMs }, ...(t.lastProgress ? { lastProgress: String(t.lastProgress).slice(0, 320) } : {}), ...(t.error ? { error: String(t.error).slice(0, 500) } : {}), ...(t.blocker ? { blocker: String(t.blocker).slice(0, 1000) } : {}), ...(t.review ? { review: { verdict: t.review.verdict || t.review.decision || '', note: String(t.review.note || '').slice(0, 1800), by: t.review.by || '', at: t.review.at || null } } : {}), ...(t.status === 'submitted' && t.sealedAt && t.delivery ? { delivery: { summary: t.delivery.summary.slice(0, 1800), artifacts: t.delivery.artifacts.slice(0, 12), verification: t.delivery.verification.slice(0, 600), risks: t.delivery.risks.slice(0, 500) } } : {}) }
   }
   function statusTool(caller) {
     syncNativeEntities()
@@ -1176,11 +1396,11 @@ export function apply(ctx, config = {}) {
       const tasks = Object.values(state.tasks).filter((t) => projectIds.has(t.projectId) && t.parentSessionId === caller).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map(compactTask)
       const allInbox = state.inbox.filter((m) => m.toSessionId === caller)
       const unread = allInbox.filter((m) => !m.readAt)
-      return clone({ role: 'project-lead', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)), tasks, inboxUnread: unread.length, inbox: (unread.length ? unread : allInbox).slice(-8).map((m) => ({ id: m.id, taskId: m.taskId, kind: m.kind, text: String(m.text).slice(0, 2400), createdAt: m.createdAt })), pendingPreferenceCandidates: state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)).slice(-8), preferencesConfirmed: state.entities.user.preferences, config: { maxParallel: state.config.maxParallel, maxRetries: state.config.maxRetries }, guidance: '只显示你负责的项目与任务摘要。先项目再派活；submitted 必须核对后 accept/reject；progress 不在这里堆积；完整日志按需下钻。' })
+      return clone({ role: 'project-lead', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)), tasks, inboxUnread: unread.length, inbox: (unread.length ? unread : allInbox).slice(-8).map((m) => ({ id: m.id, taskId: m.taskId, kind: m.kind, text: String(m.text).slice(0, 2400), createdAt: m.createdAt })), pendingPreferenceCandidates: state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)).slice(-8), preferencesConfirmed: state.entities.user.preferences, config: { maxParallel: state.config.maxParallel, maxRetries: state.config.maxRetries, inactivityTimeoutMs: state.config.inactivityTimeoutMs, deliveryRetryMs: state.config.deliveryRetryMs }, guidance: '只显示你负责的项目与任务摘要。先项目再派活；submitted/sealed 后可用 orch_inspect 只读核对声明产物，再 accept/reject；progress 不在这里堆积；完整日志按需下钻。' })
     }
     if (rec && rec.kind === 'worker') {
       const tasks = tasksFor(caller).slice(-8).map(compactTask)
-      return clone({ role: 'member', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, tasks, currentTaskId: (runningTask(caller) || tasksFor(caller).reverse().find((t) => t.status === 'needs_report' || t.status === 'blocked') || {}).id || null, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], guidance: '完整过程保存于本会话；用 orch_report 向负责会话提交精简交付；result 仅待验收。' })
+      return clone({ role: 'member', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, tasks, currentTaskId: (runningTask(caller) || tasksFor(caller).reverse().find((t) => ['needs_report', 'blocked', 'submitted'].includes(t.status)) || {}).id || null, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], guidance: '完整过程保存于本会话；用 orch_report 向负责会话提交精简交付；result 仅待验收。' })
     }
     return clone({ role: 'workspace-member', sessionId: caller, name: rec?.name || card.name, roleCard: { label: card.label, name: card.name }, workspaceId: state.entities.sessions[caller]?.workspaceId, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], preferencesConfirmed: state.entities.user.preferences, guidance: '这是通用工作区会话，不受项目派工状态机管理。用 orch_profile 管理本会话角色卡/私有记忆状态；用户明说才记长期偏好，猜测记候选。' })
   }
@@ -1193,7 +1413,8 @@ export function apply(ctx, config = {}) {
   }
   tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态') }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
   tool('profile', '所有工作区/会话通用档案工具。get 查看自己的角色卡、私有记忆与状态；updateRole/resetRole 只改本会话角色卡；setMemory/deleteMemory、setState/deleteState 只改本会话私有档案（同名更新传 expectedRevision，冲突会拒绝）。rememberPreference 仅负责会话记录用户明确偏好，必须附用户原话 quote；observePreference 可记录猜测为候选，不能自行确认。共同规范不要写入私有档案。', schema({ action: en(['get', 'updateRole', 'resetRole', 'setMemory', 'deleteMemory', 'setState', 'deleteState', 'rememberPreference', 'observePreference'], '档案操作'), key: str('记忆/状态/偏好键'), value: str('值（精简、长期有用）'), expectedRevision: { type: 'number', description: '更新已有条目时的版本号，先读取避免覆盖' }, label: str('本会话职责短标签'), name: str('本会话角色名'), instructions: str('本会话职责与行为说明'), quote: str('用户明确说过的原话/明确指示，用于 confirmed 偏好'), scope: str('偏好作用域，如 global 或项目主题'), confidence: en(['low', 'medium', 'high'], '观察的置信度；候选仍待用户确认') }, ['action']), async (args, exec) => profileTool(exec.agent && exec.agent.id, args))
-  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
+  tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
+  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' } }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
   tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
   const entrySchema = schema({ scope: en(['session', 'workspace'], '存储范围：session 私有，workspace 共享'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID') }, [])
   tool('memory', '共享记忆与角色经验治理。会话私有细节用 orch_memory(scope=session) 或 orch_profile；成员不能直接写工作区。长期可复用角色经验用 propose 提候选，由负责会话/用户审核晋升；成员只能列出自己会话的私有档案或所属角色工作区，负责会话只能看自己项目和角色模板相关候选。', entrySchema, async (args, exec) => memoryTool(exec.agent && exec.agent.id, args))
@@ -1289,15 +1510,21 @@ export function apply(ctx, config = {}) {
     if (action === 'deleteRole') { const id = String(body.roleId || ''); const r = state.roles[id]; if (!r) throw new Error('角色不存在'); if (r.builtin) throw new Error('内置角色不可删除'); if (Object.values(state.sessions).some((s) => s.roleRef === id)) throw new Error('角色正在被引用，请先把相关会话改为其他角色'); delete state.roles[id]; save(); audit('role-delete', id); return getPublicState() }
     if (action === 'promoteMemory' || action === 'rejectMemory' || action === 'revokeMemory') { memoryTool('user', { action: action === 'promoteMemory' ? 'promote' : action === 'rejectMemory' ? 'reject' : 'revoke', candidateId: body.candidateId, promotionId: body.promotionId, rationale: body.reason || body.rationale }, true); return getPublicState() }
     if (action === 'acceptTask' || action === 'rejectTask') { await manage('user', { action: action === 'acceptTask' ? 'accept' : 'reject', taskId: body.taskId, note: body.note || body.reason }); return getPublicState() }
-    if (action === 'retryTask') { const t = state.tasks[String(body.taskId || '')]; if (!ownsTask('user', t)) throw new Error('任务不存在'); if (['running', 'queued', 'submitted', 'completed'].includes(t.status)) throw new Error('任务正在执行、待验收或已验收；返工请保留同一成员会话'); t.status = 'queued'; t.retries = 0; t.error = undefined; t.result = undefined; t.delivery = undefined; t.review = undefined; t.submittedAt = undefined; t.baselineSeq = undefined; t.blocker = undefined; t.needsReportAt = undefined; t.lastProgress = undefined; t.updatedAt = now(); save(); audit('user-retry-task', t.id); void kickScheduler(); return getPublicState() }
-    if (action === 'cancelTask') { const t = state.tasks[String(body.taskId || '')]; if (!ownsTask('user', t)) throw new Error('任务不存在'); if (['completed', 'cancelled'].includes(t.status)) throw new Error('任务已结束'); t.status = 'cancelled'; t.updatedAt = now(); t.result = '由用户在调度台取消（保留会话与文件）'; save(); audit('user-cancel-task', t.id); const live = ctx.agents.get(t.sessionId); if (live && live.status === 'running') { try { live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent failed', t.sessionId, e && e.message || String(e)) } } return getPublicState() }
+    if (action === 'retryTask') { await manage('user', { action: 'retry', taskId: body.taskId }); return getPublicState() }
+    if (action === 'cancelTask') { await manage('user', { action: 'cancel', taskId: body.taskId }); return getPublicState() }
     if (action === 'sendMessage') {
       const id = String(body.sessionId || ''); const rec = state.sessions[id]; if (!rec || rec.kind === 'retired') throw new Error('目标会话不可用'); const msg = text(body.message, 20000)
       enqueue('user', id, rec.projectId || null, 'user', msg); audit('user-message', id); return getPublicState()
     }
     if (action === 'markRead') { const m = state.inbox.find((v) => v.id === body.id); if (m) { m.readAt = now(); save() } return getPublicState() }
     if (action === 'markAllRead') { for (const m of state.inbox) if (!m.readAt) m.readAt = now(); save(); return getPublicState() }
-    if (action === 'updateConfig') { const p = Math.max(1, Math.min(32, Number(body.maxParallel))); const r = Math.max(0, Math.min(5, Number(body.maxRetries))); if (!Number.isInteger(p) || !Number.isInteger(r)) throw new Error('并发和重试必须是整数'); state.config.maxParallel = p; state.config.maxRetries = r; save(); audit('config', JSON.stringify(state.config)); void kickScheduler(); return getPublicState() }
+    if (action === 'updateConfig') {
+      const p = Number(body.maxParallel), r = Number(body.maxRetries); if (!Number.isInteger(p) || !Number.isInteger(r) || p < 1 || p > 32 || r < 0 || r > 5) throw new Error('并发（1–32）和重试（0–5）必须是整数')
+      const stateConfig = { ...state.config, maxParallel: p, maxRetries: r }
+      if (body.inactivityTimeoutMs !== undefined) { const v = Number(body.inactivityTimeoutMs); if (!Number.isInteger(v) || v < 50 || v > 86400000) throw new Error('无活动提醒阈值必须是 50 到 86400000 毫秒的整数'); stateConfig.inactivityTimeoutMs = v }
+      if (body.deliveryRetryMs !== undefined) { const v = Number(body.deliveryRetryMs); if (!Number.isInteger(v) || v < 20 || v > 60000) throw new Error('投递重试间隔必须是 20 到 60000 毫秒的整数'); stateConfig.deliveryRetryMs = v }
+      state.config = stateConfig; save(); audit('config', JSON.stringify(state.config)); void kickScheduler(); return getPublicState()
+    }
     throw new Error('未知操作：' + action)
   }
 
@@ -1358,6 +1585,7 @@ export function apply(ctx, config = {}) {
           if (rt && rt.agent && rt.agent.status === 'running' && !rt.watching) watchAgent(rec.id, rt.agent)
           if (rt && !rt.restriction) { const ag = ctx.agents.get(rec.id); if (ag) { if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) void prepareCoordinator(ag, rec); else configureAgent(ag, rec) } }
         }
+        await recoverRunningTasks()
         await kickScheduler()
         await deliverPending()
         if (entityTouched) save()
