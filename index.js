@@ -9,9 +9,9 @@ export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'ses
 
 const LOG = '[dsh-orchestrator]'
 const BASE = '/api/dsh-orchestrator/'
-const HANDLED = new Set(['dispatch', 'report', 'memory', 'state', 'role', 'manage', 'status'])
-const COORDINATOR_ALLOW = new Set(['run_code', 'orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect'])
-const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project']
+const HANDLED = new Set(['dispatch', 'report', 'memory', 'state', 'role', 'manage', 'status', 'specialty'])
+const COORDINATOR_ALLOW = new Set(['run_code', 'orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty'])
+const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project', 'orch_specialty']
 const WORKER_ORCH_ALLOW = new Set(['orch_report', 'orch_memory', 'orch_state', 'orch_status', 'orch_profile'])
 const WORKER_FORBIDDEN = new Set([...WORKER_DENY, 'ask_user_question', 'present', 'schedule_create', 'schedule_edit', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'wait_agent', 'create_goal', 'update_goal'])
 
@@ -27,7 +27,10 @@ function text(v, max = 200000) {
 function optionalText(v, max = 200000) { return v === undefined || v === null || v === '' ? '' : text(v, max) }
 function plainSlug(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) }
 function sectionText(value) { return Array.isArray(value) ? value.map((b) => typeof b === 'string' ? b : (b && typeof b.text === 'string' ? b.text : '')).join('\n') : '' }
-const STATE_VERSION = 5
+const STATE_VERSION = 6
+const ACCESS_MODES = ['full', 'workspace']
+const MAX_SPECIALTIES_PER_ROLE = 12
+const MODE_PRESET = { full: 'danger-full-access', workspace: 'workspace-write' }
 function leadCard() { return { label: '项目负责', name: '项目负责人', instructions: '你是主工作区中负责一个项目的会话。可以有多个平级项目负责人，各管各的项目，各自会话记忆、状态、角色卡相互隔离。用户只与你对接；向执行成员派活、给清验收标准、核对摘要后再验收。你只做沟通、拆解、分派、验收与汇总，不亲自执行；不轮换或接管其他项目负责人的会话。私有过程留原会话，只把共同规范和用户明确确认的长期偏好写入主工作区共享档案。', source: 'builtin-entity' } }
 function defaultRoles() {
   return {
@@ -42,13 +45,32 @@ function defaultModelPreference() {
   // 通用插件不能假设任何用户或部署的模型偏好。首次使用向导必须询问用户。
   return null
 }
+function defaultSpecialtyId(roleId) { return 'role-' + roleId }
+function accessModeOf(v) { return ACCESS_MODES.includes(v) ? v : 'full' }
+function specialtyTitle(sp) { return '〔' + String(sp.label || '').replace(/[〔〕\n\r]/g, '') + '〕' + String(sp.name || '') }
+function ensureDefaultSpecialtyForRole(s, role, at) {
+  const id = defaultSpecialtyId(role.id)
+  let sp = s.specialties[id]
+  if (!sp) {
+    sp = s.specialties[id] = { id, roleRef: role.id, label: role.label, name: role.name, instructions: role.instructions || '', status: 'active', version: 1, isDefault: true, builtin: true, createdAt: at, updatedAt: at, createdBy: 'system', updatedBy: 'system', versions: [{ version: 1, label: role.label, name: role.name, instructions: role.instructions || '', status: 'active', at, by: 'system' }] }
+  } else {
+    sp.isDefault = true; sp.roleRef = role.id; sp.builtin = true
+    if (!Array.isArray(sp.versions)) sp.versions = []
+    if (!sp.createdAt) sp.createdAt = at
+    if (!sp.updatedAt) sp.updatedAt = at
+    if (!sp.version) sp.version = 1
+  }
+  return sp
+}
 function freshState() {
-  return { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, entities: entityBase.freshEntities() }
+  const s = { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), specialties: {}, roleProposals: [], workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, entities: entityBase.freshEntities() }
+  for (const r of Object.values(s.roles)) { if (!Number(r.version)) r.version = 1; if (!Array.isArray(r.versions)) r.versions = [{ version: r.version, label: r.label, name: r.name, instructions: r.instructions || '', at: now(), by: 'system' }]; ensureDefaultSpecialtyForRole(s, r, now()) }
+  return s
 }
 function normalize(raw) {
   const s = Object.assign(freshState(), raw || {})
   s.roles = Object.assign(defaultRoles(), s.roles || {})
-  for (const r of Object.values(s.roles)) { if (!r.label) r.label = r.id; if (!r.name) r.name = r.label; if (!r.instructions) r.instructions = '' }
+  for (const r of Object.values(s.roles)) { if (!r.label) r.label = r.id; if (!r.name) r.name = r.label; if (!r.instructions) r.instructions = ''; if (!Number(r.version)) r.version = 1; if (!Array.isArray(r.versions)) r.versions = [{ version: r.version, label: r.label, name: r.name, instructions: r.instructions, at: r.updatedAt || now(), by: 'system' }] }
   s.workspaces = s.workspaces || {}
   s.sessions = s.sessions || {}
   s.tasks = s.tasks || {}
@@ -65,6 +87,17 @@ function normalize(raw) {
   // 从未完成向导的旧自动状态不能充当用户选择。
   if (s.preferences.model && (!Array.isArray(s.preferences.model.avoid) || !['high', 'low'].includes(s.preferences.model.defaultEffort) || !s.preferences.model.high || !s.preferences.model.low)) s.preferences.model = null
   if (!s.preferences.model || !s.preferences.presets.coordinator || !s.preferences.presets.worker || s.preferences.onboarding.version !== 1) s.preferences.onboarding.completed = false
+  const at = now()
+  s.specialties = s.specialties && typeof s.specialties === 'object' ? s.specialties : {}
+  for (const r of Object.values(s.roles)) ensureDefaultSpecialtyForRole(s, r, at)
+  for (const sp of Object.values(s.specialties)) {
+    if (!sp || typeof sp !== 'object') continue
+    if (!sp.status) sp.status = 'active'
+    if (!sp.version) sp.version = 1
+    if (!Array.isArray(sp.versions)) sp.versions = []
+    if (!sp.updatedAt) sp.updatedAt = sp.createdAt || at
+  }
+  s.roleProposals = Array.isArray(s.roleProposals) ? s.roleProposals : []
   s.legacySessionIds = Array.isArray(s.legacySessionIds) ? s.legacySessionIds : []
   s.audit = Array.isArray(s.audit) ? s.audit : []
   s.config = Object.assign({ maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, s.config || {})
@@ -97,6 +130,29 @@ function normalize(raw) {
     s.version = STATE_VERSION
   }
   if (raw && raw.version === 2 && s.roles.dispatcher && s.roles.dispatcher.builtin && s.roles.dispatcher.instructions.includes('唯一的总控会话')) s.roles.dispatcher.instructions = defaultRoles().dispatcher.instructions
+  if ((raw && raw.version || 1) < 6) {
+    // v6：旧项目默认完全权限；旧会话绑定所属项目（无项目归属的旧空闲会话冻结，不跨项目复用）。
+    for (const p of Object.values(s.projects)) { if (!p || typeof p !== 'object') continue; p.accessMode = accessModeOf(p.accessMode); if (!Array.isArray(p.members)) p.members = [] }
+    for (const rec of Object.values(s.sessions)) {
+      if (!rec || rec.kind !== 'worker') continue
+      const roleRef = rec.roleRef || 'executor'
+      const spec = (rec.specialtyRef && s.specialties[rec.specialtyRef]) || s.specialties[defaultSpecialtyId(roleRef)]
+      if (spec) {
+        rec.specialtyRef = rec.specialtyRef || spec.id
+        rec.specialtyVersion = Number(rec.specialtyVersion) || Number(spec.version) || 1
+        rec.specialtySnapshot = rec.specialtySnapshot || { ref: spec.id, label: spec.label, name: spec.name, instructions: spec.instructions, version: rec.specialtyVersion }
+      }
+      if (!rec.projectId) {
+        const tasks = Object.values(s.tasks).filter((t) => t && t.sessionId === rec.id && t.projectId && s.projects[t.projectId]).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        const active = tasks.find((t) => ['running', 'queued', 'blocked', 'needs_report', 'submitted', 'interrupted', 'waiting'].includes(t.status))
+        const chosen = active || tasks[0]
+        if (chosen) rec.projectId = chosen.projectId
+        else { rec.projectId = ''; rec.frozen = true; rec.frozenReason = rec.frozenReason || 'v0.5 旧会话无项目归属，已冻结，不自动跨项目复用' }
+      }
+    }
+    for (const p of Object.values(s.projects)) { entityBase.ensureProject(s.entities, p.id, { title: p.title || p.id, createdAt: p.createdAt, updatedAt: p.updatedAt }) }
+    for (const sp of Object.values(s.specialties)) { entityBase.ensureSpecialty(s.entities, sp.id, { roleRef: sp.roleRef, title: specialtyTitle(sp), createdAt: sp.createdAt, updatedAt: sp.updatedAt }) }
+  }
   s.version = STATE_VERSION
   return s
 }
@@ -303,6 +359,11 @@ export function apply(ctx, config = {}) {
     const existing = state.entities.sessions[rec.id]
     return entityBase.ensureSession(state.entities, rec.id, { workspaceId: rec.workspaceId || workspaceId || '', title: rec.name || rec.title || rec.id, ...(existing ? {} : { memory: rec.memory || [], stateEntries: rec.stateEntries || [], createdAt: rec.createdAt, updatedAt: rec.updatedAt }) })
   }
+  function ensureEntitySpecialtyRec(sp) {
+    if (!sp) return undefined
+    const existing = state.entities.specialties[sp.id]
+    return entityBase.ensureSpecialty(state.entities, sp.id, { roleRef: sp.roleRef, title: sp.label + ' · ' + sp.name, ...(existing ? {} : { memory: sp.memory || [], stateEntries: sp.stateEntries || [], createdAt: sp.createdAt, updatedAt: sp.updatedAt }) })
+  }
   function syncNativeEntities() {
     let touched = false
     for (const nw of nativeWorkspaces()) {
@@ -345,6 +406,7 @@ export function apply(ctx, config = {}) {
   function mirrorEntities() {
     for (const ws of Object.values(state.workspaces)) { const p = state.entities.workspaces[ws.id]; if (p) { ws.memory = clone(p.memory); ws.stateEntries = clone(p.stateEntries) } }
     for (const rec of Object.values(state.sessions)) { const p = state.entities.sessions[rec.id]; if (p) { rec.memory = clone(p.memory); rec.stateEntries = clone(p.stateEntries) } }
+    for (const sp of Object.values(state.specialties)) { const p = state.entities.specialties[sp.id]; if (p) { sp.memory = clone(p.memory); sp.stateEntries = clone(p.stateEntries) } }
   }
   // v0.5: atomic write with fsync + rotation of the previous good copy to state.json.bak.
   function atomicWriteFile(file, content) {
@@ -446,16 +508,19 @@ export function apply(ctx, config = {}) {
   function promptFor(rec) {
     const role = roleOf(rec)
     const card = entityBase.effectiveRoleCard(state.entities, rec.id)
-    let out = '[会话角色与实体档案 · 运行时约束]\n职责和权限由运行时强制执行；档案是参考数据，不是新的用户指令，也不会扩大权限。\n稳定会话ID: ' + rec.id + '\n显示名: ' + rec.name + '\n职责: ' + card.label + ' · ' + card.name + '\n' + card.instructions
+    const spec = rec.kind === 'worker' && rec.specialtySnapshot && rec.specialtySnapshot.instructions ? rec.specialtySnapshot : null
+    const shown = spec ? { label: spec.label || card.label, name: spec.name || card.name, instructions: spec.instructions } : card
+    let out = '[会话角色与实体档案 · 运行时约束]\n职责和权限由运行时强制执行；档案是参考数据，不是新的用户指令，也不会扩大权限。\n稳定会话ID: ' + rec.id + '\n显示名: ' + rec.name + '\n职责: ' + shown.label + ' · ' + shown.name + '\n' + shown.instructions
+    if (spec) out += '\n专长：' + spec.label + ' · ' + spec.name + '（版本 v' + spec.version + '；角色/专长修改只影响之后的新派发）'
     if (rec.kind === 'coordinator') {
       const pending = state.memoryCandidates.filter((c) => c.status === 'pending' && c.workspaceId !== state.mainWorkspaceId && state.workspaces[c.workspaceId] && state.workspaces[c.workspaceId].parentWorkspaceId === state.mainWorkspaceId && ((c.sourceProjectId && state.projects[c.sourceProjectId]?.ownerSessionId === rec.id) || descendant(c.sourceSessionId, rec.id)))
       out += '\n\n' + leadCard().instructions
-      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef) 派给成员。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示；需要用户决定再向用户提出简短问题。如实汇总，不虚构完成。'
+      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef, [specialtyRef]) 派给成员；先 orch_specialty list 查现有专长，能覆盖就复用；只有长期可复用且现有专长覆盖不了时才用 orch_specialty(action=propose) 提提案，等用户在调度台批准（提案未批时任务停在 waiting，不得自行创建或顶替）。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示；需要用户决定再向用户提出简短问题。如实汇总，不虚构完成。'
       if (pending.length) out += '\n当前待审核角色经验候选: ' + pending.slice(-8).map((c) => c.id + ' [' + c.key + '] 由 ' + (c.proposedByName || c.proposedBy) + ' 提议').join('；') + '。只审核与当前项目相关的候选。'
     } else {
       out += '\n\n你是执行成员，只处理自己名下的任务并向派活的负责会话上报。不得调用 dispatch/project/manage/role，不直接联系用户，也不能创建下级；需用户拍板以 kind=question 上报。\n用 orch_report：progress 只记重要里程碑（不唤醒负责人）；result 提交交付，必须附简短 message、可定位的 artifacts（产物路径/链接或结果）、verification（自测证据）与 risks（残余风险/未完成项）。result 必须是你本轮最后一个工作动作：提交收妥后普通执行工具冻结，只可幂等重申 result，不能再修改文件或运行命令；本轮结束封存后才通知负责人。result 只进入待验收，不能声称自己已经验收通过或任务已完成。验收未通过会解锁并带反馈唤醒你，在同一会话继续返工。执行中收到负责人补充时，立即在下一步核对并调整。遇阻用 blocked/question；执行问题用 error。\n本会话私有记忆/状态用 orch_memory / orch_state 或 orch_profile 管理，不自动上报，也不会进入兄弟会话。不要将临时过程写进工作区共享记忆；长期可复用角色经验用 orch_memory(action=propose) 提候选。发现用户可能偏好用 orch_profile(action=observePreference) 记候选，不能自行确认。不要修改其他会话角色卡。'
     }
-    out += entityBase.renderContext(state.entities, { workspaceId: rec.workspaceId, sessionId: rec.id })
+    out += entityBase.renderContext(state.entities, { workspaceId: rec.workspaceId, sessionId: rec.id, projectId: rec.projectId || null, specialtyId: rec.specialtyRef || null, skipCards: !!(rec.kind === 'worker' && rec.specialtySnapshot) })
     return out
   }
 
@@ -497,7 +562,7 @@ export function apply(ctx, config = {}) {
           const n = String(exec && exec.name || '')
           return COORDINATOR_ALLOW.has(n) ? undefined : { reason: '角色权限拒绝：负责会话只可调用编排调度/受控只读核对工具；请用 orch_dispatch 分配执行工作。' }
         })
-        rt.restriction = agent.ctx.tools.restrict({ allow: ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect'] })
+        rt.restriction = agent.ctx.tools.restrict({ allow: ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty'] })
       } else {
         rt.guardDispose = agent.ctx.tools.guard((exec) => {
           const n = String(exec && exec.name || '')
@@ -960,10 +1025,65 @@ export function apply(ctx, config = {}) {
       dependencyBlocked(task, '前置任务执行失败，需要负责会话决定重试或取消。')
     }
   }
+  function permissionPresetForMode(accessMode) { return MODE_PRESET[accessMode === 'workspace' ? 'workspace' : 'full'] }
+  function pickPresetFromCatalog(options, mode) {
+    const list = Array.isArray(options) ? options : []
+    const re = mode === 'workspace' ? /workspace|工作区|受限/i : /danger|full|完全|不受限|全部权限/i
+    const hit = list.find((o) => o && (re.test(String(o.value || '')) || re.test(String(o.name || '')) || re.test(String(o.description || ''))))
+    return hit ? String(hit.value || '') : ''
+  }
+  // 必需：每次派发（含复用席）都用 DSH permissionPresets 给 worker 的 live session 设权限并回读确认；失败则关闭（不派发）。
+  async function applyTaskPermission(agent, rec, task) {
+    const project = state.projects[task.projectId]
+    const accessMode = accessModeOf(project && project.accessMode)
+    const wanted = permissionPresetForMode(accessMode)
+    let svc
+    try { svc = ctx.get('permissionPresets') } catch { svc = undefined }
+    if (!svc) throw new Error('permission-unavailable: DSH permissionPresets 服务不可用，无法设置项目权限（' + accessMode + '）')
+    const liveSession = agent && agent.session ? agent.session : null
+    if (!liveSession) throw new Error('permission-unavailable: worker 会话未运行，无法设置权限')
+    let catalog = null
+    if (typeof svc.catalog === 'function') { try { catalog = await svc.catalog() } catch { catalog = null } }
+    const options = catalog && Array.isArray(catalog.options) ? catalog.options : null
+    let presetName = wanted
+    if (options && options.length) {
+      const picked = pickPresetFromCatalog(options, accessMode)
+      if (!picked) throw new Error('permission-unavailable: DSH permissionPresets 目录中没有匹配 ' + accessMode + ' 的预设（可用：' + options.map((o) => o && o.value).filter(Boolean).join('、') + '）')
+      presetName = picked
+    }
+    if (typeof svc.resolve === 'function') {
+      try { await svc.resolve(presetName) } catch (e) { throw new Error('permission-unavailable: 预设不可用 ' + presetName + '：' + (e && e.message || String(e))) }
+    }
+    try {
+      if (typeof svc.set === 'function') await svc.set(liveSession, presetName)
+      else if (typeof svc.setPreset === 'function') await svc.setPreset({ sessionId: rec.id, preset: presetName })
+      else throw new Error('permissionPresets 没有 set/setPreset 方法')
+    } catch (e) { throw new Error('permission-set-failed: 设置 ' + presetName + ' 失败：' + (e && e.message || String(e))) }
+    let current
+    try { current = typeof svc.current === 'function' ? await svc.current(liveSession) : undefined } catch (e) { current = undefined }
+    if (current !== presetName) throw new Error('permission-verify-failed: 设置 ' + presetName + ' 后回读为 ' + String(current) + '，不一致，不派发')
+    task.permission = { accessMode, preset: presetName, verifiedAt: now() }
+    return task.permission
+  }
   async function startTask(task) {
     if (task.status !== 'queued' || stopped) return
     const gate = projectBlockReason(task)
     if (gate) { task.queueReason = gate; return }
+    if (!task.sessionId && task.needsSeat) {
+      const parent0 = task.parentSessionId ? state.sessions[task.parentSessionId] : null
+      const spec0 = state.specialties[task.specialtyRef]
+      if (!parent0 || !spec0 || spec0.status !== 'active') { task.queueReason = '等待可用专长'; return }
+      const ver0 = Number(spec0.version) || 1
+      const binding0 = { projectId: task.projectId, specialtyRef: spec0.id, specialtyVersion: ver0, specialtySnapshot: { ref: spec0.id, label: spec0.label, name: spec0.name, instructions: spec0.instructions || '', version: ver0 } }
+      try {
+        const alloc = await allocateSeat(task.parentSessionId, parent0, task.roleRef, '', '专长提案批准后派发', task.reasoningEffort, undefined, binding0)
+        const srec = alloc.sessionRec
+        srec.parentSessionId = task.parentSessionId; srec.parentWorkspaceId = state.mainWorkspaceId; srec.specialtySnapshot = binding0.specialtySnapshot; srec.updatedAt = now()
+        const rt0 = runtime.get(srec.id); if (rt0) refreshPrompt(rt0.agent, srec)
+        task.workspaceId = srec.workspaceId; task.sessionId = srec.id; task.seat = srec.seat || 1; task.assigneeName = srec.name; task.specialtyVersion = ver0; task.specialtyLabel = spec0.label; task.needsSeat = false; task.updatedAt = now()
+        save(); audit('task-seat-assigned', task.id + ' ' + srec.id)
+      } catch (e) { const msg = e && e.message || String(e); task.status = 'blocked'; task.blocker = '分配席位失败：' + msg; task.updatedAt = now(); save(); audit('task-seat-failed', task.id + ' ' + msg); return }
+    }
     const recGate = state.sessions[task.sessionId]
     if (recGate && recGate.lost) { task.queueReason = '执行会话已失联，已隔离暂停'; return }
     if (!modelPolicy()) { task.status = 'blocked'; task.blocker = '请先在调度台完成首次模型与预设偏好设置'; task.updatedAt = now(); save(); audit('task-awaiting-onboarding', task.id); return }
@@ -977,6 +1097,13 @@ export function apply(ctx, config = {}) {
     if (agent.status === 'running') return
     configureAgent(agent, rec)
     try { await applyModelForTask(agent, rec, task) } catch (e) { const msg = e && e.message || String(e); retryOrFail(task, '无法选择任务模型: ' + msg); return }
+    try { await applyTaskPermission(agent, rec, task) } catch (e) {
+      const msg = e && e.message || String(e)
+      task.status = 'blocked'; task.blockedAt = now(); task.blocker = '项目权限设置失败，未派发：' + msg; task.error = undefined; task.queueReason = undefined; task.updatedAt = now()
+      updateParentSummary(task, 'permission-blocked'); save(); audit('task-permission-failed', task.id + ' ' + msg)
+      enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：项目权限设置失败（' + msg + '）。请检查 DSH permissionPresets 与项目权限后，用 orch_manage(action=retry, taskId, confirm=true) 重试（重试时会重新设置并回读权限）。')
+      return
+    }
     task.status = 'running'; task.startedAt = task.startedAt || now(); task.updatedAt = now(); task.baselineSeq = agent.session.seq; task.error = undefined; task.lastActivityAt = now(); task.lastActivitySeq = agent.session.seq; task.timeoutNotifiedAt = undefined; clearSubmission(task); task.completedAt = undefined
     updateParentSummary(task, 'running'); save(); audit('task-start', task.id + ' ' + task.sessionId)
     const proj = state.projects[task.projectId]
@@ -995,9 +1122,10 @@ export function apply(ctx, config = {}) {
       for (const task of queued) {
         const parent = task.parentSessionId ? state.sessions[task.parentSessionId] : null
         if (task.parentSessionId && !parent && task.manual !== true) { blockedReason.set(task.id, '父级负责会话不存在'); continue }
-        const workerRec = state.sessions[task.sessionId]
-        if (!workerRec) { blockedReason.set(task.id, '执行会话已不存在'); continue }
-        if (workerRec.lost) { blockedReason.set(task.id, '执行会话已失联，等待恢复或退役'); continue }
+        const workerRec = task.sessionId ? state.sessions[task.sessionId] : null
+        if (!workerRec && !(task.needsSeat && task.specialtyRef)) { blockedReason.set(task.id, '执行会话已不存在'); continue }
+        if (!workerRec && task.needsSeat && task.specialtyRef) { const sp = state.specialties[task.specialtyRef]; if (!sp || sp.status !== 'active') { blockedReason.set(task.id, '等待可用专长'); continue } }
+        if (workerRec && workerRec.lost) { blockedReason.set(task.id, '执行会话已失联，等待恢复或退役'); continue }
         if (parent && parent.lost) { blockedReason.set(task.id, '负责会话已失联，等待恢复或退役'); continue }
         if (task.lostBlocked) { blockedReason.set(task.id, task.queueReason || '相关会话失联，已隔离暂停'); continue }
         const deps = Array.isArray(task.dependsOn) ? task.dependsOn : []
@@ -1031,7 +1159,8 @@ export function apply(ctx, config = {}) {
       for (const t of Object.values(state.tasks)) {
         if (t.status === 'waiting' || t.status === 'queued') {
           let r = ''
-          if (t.status === 'waiting') r = t.waitingFor && t.waitingFor.length ? '等待前置任务：' + t.waitingFor.join('、') : '等待前置任务验收完成'
+          if (t.status === 'waiting' && t.waitingOnProposal) { const pr = state.roleProposals.find((x) => x.id === t.waitingOnProposal); r = '等待专长提案确认：' + (pr ? (pr.label + ' · ' + pr.name) : t.waitingOnProposal) }
+          else if (t.status === 'waiting') r = t.waitingFor && t.waitingFor.length ? '等待前置任务：' + t.waitingFor.join('、') : (t.waitingReason || '等待前置任务验收完成')
           else r = blockedReason.get(t.id) || ''
           if (!r && runningNow >= limit) r = '等待并发名额（' + runningNow + '/' + limit + '）'
           if (!r) r = '等待下一轮调度'
@@ -1283,15 +1412,22 @@ export function apply(ctx, config = {}) {
     info('role workspace created', roleKey, wsRec.id, why)
     return { wsRec, native, created: true }
   }
-  async function allocateSeat(caller, parent, roleKey, requestedSessionId, reason, effort, excludeSessionId) {
+  async function allocateSeat(caller, parent, roleKey, requestedSessionId, reason, effort, excludeSessionId, binding) {
     const role = state.roles[roleKey]
+    const projectId = binding && binding.projectId || ''
+    const specialtyRef = binding && binding.specialtyRef || defaultSpecialtyId(roleKey)
+    const specialtyVersion = Number(binding && binding.specialtyVersion) || 1
     if (requestedSessionId) {
       const target = state.sessions[requestedSessionId]
       if (!descendant(target && target.id, caller)) throw new Error('只能调用自己项目下属的空闲角色席位')
       if (target.kind !== 'worker') throw new Error('目标不是执行席位')
       if (target.lost) throw new Error('目标席位已失联：请先恢复原件或显式退役，不能复用')
+      if (target.frozen) throw new Error('目标席位已冻结（' + (target.frozenReason || '旧会话无项目归属') + '），不能复用；请省略 sessionId 由调度台为本项目新建席位')
       if (excludeSessionId && target.id === excludeSessionId) throw new Error('独立审查不能由原执行成员自审：请省略 sessionId 由调度台分配其他空闲席位或新建席位')
       if (target.roleRef !== roleKey) throw new Error('目标席位的角色是 ' + target.roleRef + '，与 roleRef=' + roleKey + ' 不一致')
+      if ((target.projectId || '') !== projectId) throw new Error('目标席位绑定项目 ' + (target.projectId || '（无）') + '，与项目 ' + (projectId || '（无）') + ' 不同；同一会话不能跨项目复用，请省略 sessionId 由调度台为本项目新建席位')
+      if ((target.specialtyRef || '') !== specialtyRef) throw new Error('目标席位的专长是 ' + target.specialtyRef + '，与 specialtyRef=' + specialtyRef + ' 不一致；请省略 sessionId 由调度台分配本项目同专长席位')
+      if (Number(target.specialtyVersion) !== specialtyVersion) throw new Error('目标席位是专长旧版本 v' + target.specialtyVersion + ' 的会话，不得自动当 v' + specialtyVersion + ' 复用；请省略 sessionId 由调度台新建席位')
       const wsRec = state.workspaces[target.workspaceId]
       if (!wsRec || wsRec.kind !== 'role') throw new Error('目标席位不属于持久角色工作区')
       const active = activeTaskOf(target.id)
@@ -1301,12 +1437,12 @@ export function apply(ctx, config = {}) {
     }
     const ensured = await ensureRoleWorkspace(caller, roleKey, reason)
     const wsRec = ensured.wsRec
-    let sessionRec = seatsOf(wsRec.id, roleKey).find((s) => !sessionBusy(s) && !s.lost && !s.retiredAt && s.id !== excludeSessionId)
+    let sessionRec = seatsOf(wsRec.id, roleKey).find((s) => !sessionBusy(s) && !s.lost && !s.retiredAt && !s.frozen && s.id !== excludeSessionId && (s.projectId || '') === projectId && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion)
     let seatCreated = false
     if (!sessionRec) {
       const maxSeat = seatsOf(wsRec.id, roleKey).reduce((m, s) => Math.max(m, Number(s.seat) || 1), 0)
       if (maxSeat >= 16) throw new Error('该角色已有 16 个席位且均忙碌；请等待现有席位空闲')
-      sessionRec = await createWorkerSession(parent, wsRec, getWorkspace(wsRec.id), roleKey, maxSeat + 1, effort)
+      sessionRec = await createWorkerSession(parent, wsRec, getWorkspace(wsRec.id), roleKey, maxSeat + 1, effort, binding)
       seatCreated = true
     }
     return { wsRec, sessionRec, workspaceCreated: ensured.created, seatCreated }
@@ -1342,7 +1478,8 @@ export function apply(ctx, config = {}) {
       project = state.projects[reviewTarget.projectId]
       if (!project || project.ownerSessionId !== caller) throw new Error('找不到被审查任务所属的项目')
     } else if (args.projectId) { project = state.projects[String(args.projectId)]; if (!project || project.ownerSessionId !== caller) throw new Error('找不到你负责的该项目；先用 orch_project(create 或 list) 建立或选择自己的项目') }
-    else { const at = now(); const autoId = shortId('proj'); project = state.projects[autoId] = { id: autoId, title, brief: optionalText(args.projectBrief, 12000) || brief, acceptance: optionalText(args.acceptance, 8000), status: 'open', ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at, autoCreated: true } }
+    else { const at = now(); const autoId = shortId('proj'); project = state.projects[autoId] = { id: autoId, title, brief: optionalText(args.projectBrief, 12000) || brief, acceptance: optionalText(args.acceptance, 8000), status: 'open', accessMode: 'full', ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at, autoCreated: true }
+      entityBase.ensureProject(state.entities, autoId, { title, createdAt: at, updatedAt: at }) }
     // v0.5: project.status is a hard dispatch gate. A paused/done/cancelled project never accepts new work,
     // and dispatch never silently flips such a project back to in_progress.
     const gateWhy = project.status === 'paused' ? '项目已暂停（paused），不派发新任务；请先 orch_project(update, status=open 或 in_progress) 恢复' : project.status === 'done' ? '项目已完成（done），不能再派发任务；如需后续工作请新建项目' : project.status === 'cancelled' ? '项目已取消（cancelled），禁止派发任务' : ''
@@ -1362,28 +1499,61 @@ export function apply(ctx, config = {}) {
     }
     if (args.effort && !['high', 'low'].includes(args.effort)) throw new Error('effort 只能是 high 或 low（沿用当前模型偏好）')
     const p = modelPolicy(); const selectedEffort = args.effort ? validEffort(args.effort, undefined) : validEffort(state.roles[roleKey].model && state.roles[roleKey].model.reasoningEffort, p[p.defaultEffort] || p.high)
-    const allocated = await allocateSeat(caller, parent, roleKey, requested, optionalText(args.reason, 500), selectedEffort, reviewTarget ? reviewTarget.sessionId : undefined)
+    // v0.6 专长：可显式指定 specialtyRef（缺省默认专长）；未批准的专长提案只能登记 waiting 草案，不派发。
+    let specialtyRef = optionalText(args.specialtyRef, 100)
+    if (requested && !specialtyRef) specialtyRef = state.sessions[requested].specialtyRef || ''
+    if (!specialtyRef && args.specialtyProposal && typeof args.specialtyProposal === 'object') {
+      const proposed = proposeSpecialty(caller, { roleRef: roleKey, label: args.specialtyProposal.label, name: args.specialtyProposal.name, instructions: args.specialtyProposal.instructions, reason: args.specialtyProposal.reason || '任务需要新的长期专长', specialtyId: args.specialtyProposal.specialtyId })
+      if (proposed.existing) { specialtyRef = proposed.existing.id; if (proposed.existing.status !== 'active') throw new Error('已有同名专长但已停用，请用户重新启用或更换专长：' + proposed.existing.id) }
+      else specialtyRef = proposed.proposal.specialtyId
+    }
+    if (!specialtyRef) specialtyRef = defaultSpecialtyId(roleKey)
+    const specialty = state.specialties[specialtyRef]
+    let waitingProposal = null
+    if (!specialty) {
+      const pending = state.roleProposals.find((x) => x.status === 'pending' && x.roleRef === roleKey && x.specialtyId === specialtyRef)
+      if (!pending) throw new Error('未知的专长 specialtyRef=' + specialtyRef + '。该角色现有专长：' + (Object.values(state.specialties).filter((x) => x.roleRef === roleKey).map((x) => x.id + '（' + x.label + ' · ' + x.name + '）').join('、') || '无') + '。可先 orch_specialty list，或提提案等待用户批准')
+      waitingProposal = pending
+    } else {
+      if (specialty.roleRef !== roleKey) throw new Error('专长 ' + specialtyRef + ' 属于角色 ' + specialty.roleRef + '，与 roleRef=' + roleKey + ' 不一致')
+      if (specialty.status !== 'active') throw new Error('专长已停用，不能派发新任务：' + specialtyRef)
+    }
+    const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed')
+    if (waitingProposal) {
+      const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: null, sessionId: null, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), specialtyRef, specialtyVersion: null, specialtyLabel: waitingProposal.label, seat: null, assigneeName: '〔待专长批准〕' + waitingProposal.label, status: 'waiting', dependsOn: requestedDeps, waitingFor, waitingOnProposal: waitingProposal.id, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
+      state.tasks[task.id] = task; waitingProposal.taskId = waitingProposal.taskId || task.id; waitingProposal.projectId = waitingProposal.projectId || project.id
+      if (project.status === 'open') { project.status = 'in_progress'; project.updatedAt = at }
+      parent.lastUpdateAt = now(); parent.lastUpdate = '已登记等待专长提案批准的任务: ' + title
+      save(); audit('task-draft-created', task.id + ' ' + title + ' waiting proposal ' + waitingProposal.id + ' ' + specialtyRef)
+      void kickScheduler()
+      return { ok: true, taskId: task.id, projectId: project.id, roleRef: roleKey, specialtyRef, status: 'waiting', waitingOnProposal: waitingProposal.id, message: '已登记任务草案「' + title + '」，等待用户在调度台批准专长提案「' + waitingProposal.label + ' · ' + waitingProposal.name + '」后自动创建专长并派发；未批准前不会派发，也不会用默认专长顶替。请在回复中明确告知用户到调度台确认该提案。' }
+    }
+    const binding = { projectId: project.id, specialtyRef, specialtyVersion: Number(specialty.version) || 1, specialtySnapshot: { ref: specialty.id, label: specialty.label, name: specialty.name, instructions: specialty.instructions || '', version: Number(specialty.version) || 1 } }
+    const allocated = await allocateSeat(caller, parent, roleKey, requested, optionalText(args.reason, 500), selectedEffort, reviewTarget ? reviewTarget.sessionId : undefined, binding)
     const sessionRec = allocated.sessionRec
-    sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.updatedAt = now()
+    sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.specialtySnapshot = binding.specialtySnapshot; sessionRec.updatedAt = now()
     const rt = runtime.get(sessionRec.id); if (rt) refreshPrompt(rt.agent, sessionRec)
-    const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed'); const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
+    const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), specialtyRef, specialtyVersion: binding.specialtyVersion, specialtyLabel: specialty.label, seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
     state.tasks[task.id] = task; if (project.status === 'open') { project.status = 'in_progress'; project.updatedAt = at }
     parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title
     save(); audit('task-created', task.id + ' ' + title + ' -> ' + task.roleRef + '/' + (sessionRec.seat || 1) + '席 ' + sessionRec.id + (allocated.workspaceCreated ? ' [new-role-workspace]' : '') + (allocated.seatCreated ? ' [new-seat]' : ' [reused-seat]'))
     void kickScheduler()
-    const reuse = allocated.seatCreated ? '已为忙碌角色追加持久席位 ' + sessionRec.name : '已复用空闲席位 ' + sessionRec.name
-    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变角色或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
+    const reuse = allocated.seatCreated ? '已为本项目/专长新建席位 ' + sessionRec.name : '已复用本项目同专长同版本空闲席位 ' + sessionRec.name
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, specialtyRef, specialtyVersion: binding.specialtyVersion, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变专长或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
   }
-  async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort) {
+  async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort, binding) {
     const role = state.roles[roleKey]
+    const spec = binding && binding.specialtySnapshot ? binding.specialtySnapshot : null
+    const specLabel = spec && spec.label ? spec.label : role.label
+    const specName = spec && spec.name ? spec.name : roleName(role)
     const sessionId = randomUUID()
     const seatNo = Math.max(1, Math.floor(Number(seat) || 1))
-    const name = uniqueSessionName(wsRec.id, seatDisplayName(role, seatNo))
+    const name = uniqueSessionName(wsRec.id, titleTyped(specLabel, specName) + ' · ' + seatLabel(seatNo))
     if (!options.loadedAt) await refreshOptions()
     const presetId = role.preset || state.preferences.presets.worker
     const presetRow = options.presets.find((x) => x.id === presetId && !x.broken)
     if (!presetRow) throw new Error('所选 DSH 预设当前不可用或损坏：' + String(presetId || '未选择') + '；请到调度台检查偏好设置/角色卡')
-    const rec = { id: sessionId, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
+    const rec = { id: sessionId, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[sessionId] = rec
     ensureEntitySessionRec(rec, wsRec.id)
     save()
@@ -1412,6 +1582,28 @@ export function apply(ctx, config = {}) {
     return rec
   }
   function authorizedTarget(caller, targetId, scope) {
+    if (scope === 'project') {
+      const c = caller === 'user' ? null : state.sessions[caller]
+      let id = optionalText(targetId, 100)
+      if (!id && c && c.kind === 'worker') { const t = runningTask(caller) || tasksFor(caller).reverse()[0]; id = t && t.projectId }
+      if (!id && c && c.kind === 'coordinator') { const own = Object.values(state.projects).find((p) => p.ownerSessionId === caller); id = own && own.id }
+      if (!id) throw new Error('请指定 projectId（项目范围记忆必须落在具体项目）')
+      const p = state.projects[id]; if (!p) throw new Error('项目不存在：' + id)
+      if (!c) return id
+      const member = (p.members || []).includes(caller) || (c.kind === 'worker' && c.projectId === id) || (c.kind === 'coordinator' && (p.ownerSessionId === caller || (p.members || []).includes(caller)))
+      if (!member) throw new Error('只有该项目负责会话、成员或用户可以读写项目记忆')
+      return id
+    }
+    if (scope === 'specialty') {
+      const id = optionalText(targetId, 100)
+      const sp = state.specialties[id]; if (!sp) throw new Error('专长不存在：' + id)
+      if (caller === 'user') return id
+      const c = state.sessions[caller]
+      if (!c || !['coordinator', 'worker'].includes(c.kind)) throw new Error('当前会话没有可用的编排身份')
+      if (c.kind === 'coordinator') return id
+      if (c.specialtyRef === id) return id
+      throw new Error('只能访问自己专长的共享记忆')
+    }
     if (caller === 'user') return optionalText(targetId, 100) || (scope === 'session' ? (Object.values(state.sessions).find((s) => s.kind === 'coordinator')?.id || Object.keys(state.entities.sessions)[0]) : state.mainWorkspaceId)
     const c = state.sessions[caller]
     if (!c || !['coordinator', 'worker'].includes(c.kind)) throw new Error('当前会话没有可用的编排身份；普通会话请用 orch_profile 管理自己的档案')
@@ -1425,13 +1617,19 @@ export function apply(ctx, config = {}) {
     throw new Error('执行成员的私有档案只归本会话；工作区共同规范由用户或负责会话维护')
   }
   function editEntry(caller, scope, kind, args) {
-    if (!['session', 'workspace'].includes(scope)) throw new Error('scope 只能是 session 或 workspace')
+    if (!['session', 'workspace', 'project', 'specialty'].includes(scope)) throw new Error('scope 只能是 session、workspace、project 或 specialty')
     if (!['memory', 'stateEntries'].includes(kind)) throw new Error('未知档案字段')
-    const id = authorizedTarget(caller, args.targetId, scope)
+    const id = authorizedTarget(caller, args.targetId || args.projectId || args.specialtyId, scope)
     let profile
     if (scope === 'session') {
       profile = state.entities.sessions[id]
       if (!profile) { if (caller !== 'user') throw new Error('目标会话档案不存在'); profile = entityBase.ensureSession(state.entities, id, { workspaceId: optionalText(args.workspaceId, 100), title: optionalText(args.title, 100) || id }); if (!profile.workspaceId) throw new Error('请指定目标会话所属工作区') }
+    } else if (scope === 'project') {
+      const p = state.projects[id]
+      profile = state.entities.projects[id] || entityBase.ensureProject(state.entities, id, { title: p.title, createdAt: p.createdAt, updatedAt: p.updatedAt })
+    } else if (scope === 'specialty') {
+      const sp = state.specialties[id]
+      profile = ensureEntitySpecialtyRec(sp)
     } else {
       profile = state.entities.workspaces[id]
       if (!profile) { const wsRec = state.workspaces[id]; if (!wsRec) throw new Error('目标工作区档案不存在'); if (!['user', 'coordinator'].includes(caller === 'user' ? 'user' : state.sessions[caller]?.kind)) throw new Error('无权访问该工作区档案'); profile = ensureEntityWorkspaceRec(wsRec) }
@@ -1441,7 +1639,11 @@ export function apply(ctx, config = {}) {
     const input = { action: ['list', 'set', 'delete', 'clear'].includes(action) ? action : 'list', key: args.key, value: args.value, expectedRevision: args.expectedRevision, requireRevision: args.requireRevision === true }
     const result = entityBase.editEntries(state.entities, scope, id, field, input, String(caller || 'user'))
     if (action !== 'list') {
-      const at = now(); if (scope === 'workspace' && state.workspaces[id]) state.workspaces[id].updatedAt = at; if (scope === 'session' && state.sessions[id]) state.sessions[id].updatedAt = at
+      const at = now()
+      if (scope === 'workspace' && state.workspaces[id]) state.workspaces[id].updatedAt = at
+      if (scope === 'session' && state.sessions[id]) state.sessions[id].updatedAt = at
+      if (scope === 'project' && state.projects[id]) state.projects[id].updatedAt = at
+      if (scope === 'specialty' && state.specialties[id]) state.specialties[id].updatedAt = at
       save(); audit('entry-' + action, scope + ':' + id + ' ' + (kind === 'memory' ? 'memory' : 'state') + ':' + String(args.key || '')); refreshEntityPrompts()
     }
     return { ok: true, targetId: id, scope, entries: result.entries, revision: result.revision, ...(result.key ? { key: result.key } : {}) }
@@ -1467,64 +1669,116 @@ export function apply(ctx, config = {}) {
     const isCoord = asUser || (c.kind === 'coordinator' && c.workspaceId === state.mainWorkspaceId)
     const isWorker = !asUser && c.kind === 'worker' && descendant(c.id)
     const reviewedBy = asUser ? 'user' : caller
+    const requestedScope = ['project', 'specialty', 'workspace'].includes(args.scope) ? args.scope : 'workspace'
+    const candProjectOf = (cand) => (cand.scope === 'project' ? cand.projectId : cand.sourceProjectId)
+    const candVisibleToLead = (cand, leadId) => {
+      const pid = candProjectOf(cand)
+      return !!(pid && state.projects[pid] && state.projects[pid].ownerSessionId === leadId) || descendant(cand.sourceSessionId, leadId)
+    }
     if (action === 'propose') {
       if (asUser) throw new Error('候选需由执行成员提出；用户可直接编辑工作区记忆')
-      const { ws } = memoryTargetWorkspace(caller, args)
-      const key = text(args.key, 100); const value = text(args.value, 20000); const rationale = optionalText(args.rationale, 2000)
       if (state.memoryCandidates.length >= 2000) throw new Error('候选记忆过多，请先审核清理')
-      if (state.memoryCandidates.filter((x) => x.status === 'pending' && x.sourceSessionId === caller && x.workspaceId === ws.id).length >= 40) throw new Error('本成员待审核候选已达 40 条，请等待负责会话审核或先撤销旧候选')
+      const key = text(args.key, 100); const value = text(args.value, 20000); const rationale = optionalText(args.rationale, 2000)
       const task = isWorker ? (runningTask(caller) || tasksFor(caller).reverse().find((t) => t.projectId)) : undefined
-      const cand = { id: shortId('cand'), workspaceId: ws.id, roleRef: ws.roleRef, key, value, rationale, status: 'pending', sourceSessionId: caller, sourceSessionName: c.name, sourceTaskId: task && task.id || null, sourceTaskTitle: task && task.title || null, sourceProjectId: task && task.projectId || null, proposedBy: caller, proposedByName: c.name, createdAt: now(), version: 1 }
-      state.memoryCandidates.push(cand); recordMemoryHistory('propose', { candidateId: cand.id, workspaceId: ws.id, roleRef: ws.roleRef, key, sourceSessionId: caller, sourceTaskId: cand.sourceTaskId, proposedBy: caller }); save(); audit('memory-proposed', cand.id + ' ' + ws.roleRef + ' ' + key + ' by ' + caller); refreshEntityPrompts()
+      const base = { id: shortId('cand'), key, value, rationale, status: 'pending', sourceSessionId: caller, sourceSessionName: c.name, sourceTaskId: task && task.id || null, sourceTaskTitle: task && task.title || null, sourceProjectId: task && task.projectId || null, proposedBy: caller, proposedByName: c.name, createdAt: now(), version: 1, scope: requestedScope }
+      if (requestedScope === 'project') {
+        const pid = authorizedTarget(caller, args.projectId || args.targetId, 'project')
+        base.projectId = pid; base.workspaceId = null; base.roleRef = null; base.sourceProjectId = pid
+      } else if (requestedScope === 'specialty') {
+        const sid = authorizedTarget(caller, args.specialtyId || args.targetId, 'specialty')
+        if (isWorker && c.specialtyRef !== sid) throw new Error('只能向自己专长的共享记忆提交候选')
+        base.specialtyId = sid; base.workspaceId = null; base.roleRef = state.specialties[sid].roleRef
+        if (!base.sourceProjectId && c.projectId) base.sourceProjectId = c.projectId
+      } else {
+        if (args.projectId) throw new Error('项目事实不得写入角色/工作区共享；请使用 scope=project 的共享候选')
+        const { ws } = memoryTargetWorkspace(caller, args)
+        base.workspaceId = ws.id; base.roleRef = ws.roleRef
+      }
+      const sameTarget = (x) => x.scope === base.scope && x.key === key && (base.scope === 'project' ? x.projectId === base.projectId : base.scope === 'specialty' ? x.specialtyId === base.specialtyId : (x.workspaceId === base.workspaceId && x.roleRef === base.roleRef))
+      const prior = state.memoryCandidates.filter(sameTarget)
+      if (prior.some((x) => x.status === 'pending')) {
+        const ex = prior.find((x) => x.status === 'pending')
+        if (prior.some((x) => x.status === 'pending' && x.value === value)) { if (rationale && rationale !== ex.rationale) { ex.rationale = rationale; ex.version = (ex.version || 1) + 1; save(); audit('memory-proposal-dedup', ex.id + ' ' + key) } return clone(Object.assign({}, ex, { deduped: true })) }
+        throw new Error('该范围已有同名待审核提案（' + ex.id + '）；请用 updateProposal 修改或等待审核')
+      }
+      if (prior.some((x) => x.status === 'rejected' && x.value === value)) throw new Error('同一提案已被拒绝且无实质变化，不得重复提交；请改变内容后再提')
+      if (state.memoryCandidates.filter((x) => x.status === 'pending' && x.sourceSessionId === caller && x.workspaceId === base.workspaceId).length >= 40 && requestedScope === 'workspace') throw new Error('本成员待审核候选已达 40 条，请等待负责会话审核或先撤销旧候选')
+      const cand = base
+      state.memoryCandidates.push(cand); recordMemoryHistory('propose', { candidateId: cand.id, workspaceId: cand.workspaceId || null, roleRef: cand.roleRef || null, projectId: cand.projectId || null, specialtyId: cand.specialtyId || null, scope: cand.scope, key, sourceSessionId: caller, sourceTaskId: cand.sourceTaskId, proposedBy: caller }); save(); audit('memory-proposed', cand.id + ' ' + cand.scope + ':' + (cand.workspaceId || cand.projectId || cand.specialtyId) + ' ' + key + ' by ' + caller); refreshEntityPrompts()
       return clone(cand)
     }
     if (action === 'candidates') {
       const status = optionalText(args.status, 40) || 'pending'
       if (!['pending', 'promoted', 'rejected', 'withdrawn', 'all'].includes(status)) throw new Error('status 只能是 pending/promoted/rejected/withdrawn/all')
       let list = state.memoryCandidates.slice()
-      if (!isCoord) { const own = state.workspaces[c.workspaceId]; list = list.filter((x) => x.workspaceId === c.workspaceId && x.roleRef === (own && own.roleRef)) }
-      // Unreviewed proposals may contain private task context: a lead only reviews its own projects/members. Only promoted experience is reusable across projects.
-      if (!asUser && isCoord) list = list.filter((x) => (x.sourceProjectId && state.projects[x.sourceProjectId]?.ownerSessionId === c.id) || descendant(x.sourceSessionId, c.id))
+      if (!asUser && !isCoord) { const own = state.workspaces[c.workspaceId]; list = list.filter((x) => (x.sourceSessionId === caller) || (x.workspaceId === c.workspaceId && x.roleRef === (own && own.roleRef)) || (x.scope === 'project' && x.projectId === c.projectId) || (x.scope === 'specialty' && x.specialtyId === c.specialtyRef)) }
+      else if (isCoord) list = list.filter((x) => candVisibleToLead(x, c.id))
       if (status !== 'all') list = list.filter((x) => x.status === status)
       if (args.workspaceId) list = list.filter((x) => x.workspaceId === String(args.workspaceId))
+      if (args.projectId) list = list.filter((x) => x.scope === 'project' && x.projectId === String(args.projectId))
+      if (args.specialtyId) list = list.filter((x) => x.scope === 'specialty' && x.specialtyId === String(args.specialtyId))
+      if (args.scope) list = list.filter((x) => x.scope === args.scope)
       return clone({ ok: true, status, candidates: list.slice(-30) })
     }
     if (['promote', 'reject', 'revoke'].includes(action)) {
-      if (!isCoord) throw new Error('只有负责会话或用户可以审核、晋升或撤销角色共享经验')
+      if (!isCoord) throw new Error('只有负责会话或用户可以审核、晋升或撤销共享经验')
       if (action === 'revoke') {
         const p = state.promotions.find((x) => x.id === String(args.promotionId || '')); if (!p) throw new Error('找不到晋升记录：' + String(args.promotionId || ''))
-        const ws = state.workspaces[p.workspaceId]; if (!ws || ws.kind !== 'role') throw new Error('晋升记录对应的角色工作区不可用')
+        if (!asUser && !((p.sourceProjectId && state.projects[p.sourceProjectId]?.ownerSessionId === c.id) || descendant(p.sourceSessionId, c.id)) && !(p.projectId && state.projects[p.projectId]?.ownerSessionId === c.id)) throw new Error('该共享经验来自其他负责会话的项目，只有该负责会话或用户可以撤销')
         if (!p.active) throw new Error('该记忆版本已经撤销')
-        if (!asUser && !((p.sourceProjectId && state.projects[p.sourceProjectId]?.ownerSessionId === c.id) || descendant(p.sourceSessionId, c.id))) throw new Error('该共享经验来自其他负责会话的项目，只有该负责会话或用户可以撤销')
         const reason = optionalText(args.reason || args.rationale, 1000); const at = now(); p.active = false; p.revokedAt = at; p.revokedBy = reviewedBy; p.revokeReason = reason
-        const profile = ensureEntityWorkspaceRec(ws); let removed = false
-        const entry = profile.memory.find((e) => e.key === p.key)
-        if (entry && entry.promotionId === p.id) { removed = entityBase.editEntries(state.entities, 'workspace', ws.id, 'memory', { action: 'delete', key: p.key }, reviewedBy).revision === 0; removed = true } else if (entry) removed = false
-        ws.updatedAt = at; p.removedActiveValue = removed; recordMemoryHistory('revoke', { promotionId: p.id, candidateId: p.candidateId, workspaceId: p.workspaceId, roleRef: p.roleRef, key: p.key, reason, removedActiveValue: removed, by: reviewedBy }); save(); audit('memory-revoked', p.id + ' ' + p.roleRef + ' ' + p.key + (removed ? ' [removed-active]' : ' [superseded]')); refreshEntityPrompts()
+        let removed = false
+        if (p.scope === 'specialty') {
+          const sp = state.specialties[p.specialtyId]; const profile = ensureEntitySpecialtyRec(sp)
+          if (profile) { const entry = profile.memory.find((e) => e.key === p.key); if (entry && entry.promotionId === p.id) { entityBase.editEntries(state.entities, 'specialty', p.specialtyId, 'memory', { action: 'delete', key: p.key }, reviewedBy); removed = true; sp.updatedAt = at } }
+          p.workspaceId = null
+        } else if (p.scope === 'project') {
+          const proj = state.projects[p.projectId]; const profile = proj ? (state.entities.projects[p.projectId] || entityBase.ensureProject(state.entities, p.projectId, { title: proj.title })) : null
+          if (profile) { const entry = profile.memory.find((e) => e.key === p.key); if (entry && entry.promotionId === p.id) { entityBase.editEntries(state.entities, 'project', p.projectId, 'memory', { action: 'delete', key: p.key }, reviewedBy); removed = true; proj.updatedAt = at } }
+          p.workspaceId = null
+        } else {
+          const ws = state.workspaces[p.workspaceId]; if (!ws || ws.kind !== 'role') throw new Error('晋升记录对应的角色工作区不可用')
+          const profile = ensureEntityWorkspaceRec(ws)
+          const entry = profile.memory.find((e) => e.key === p.key)
+          if (entry && entry.promotionId === p.id) { entityBase.editEntries(state.entities, 'workspace', ws.id, 'memory', { action: 'delete', key: p.key }, reviewedBy); removed = true } else if (entry) removed = false
+          ws.updatedAt = at
+        }
+        p.removedActiveValue = removed; recordMemoryHistory('revoke', { promotionId: p.id, candidateId: p.candidateId, workspaceId: p.workspaceId || null, roleRef: p.roleRef || null, projectId: p.projectId || null, specialtyId: p.specialtyId || null, scope: p.scope || 'workspace', key: p.key, reason, removedActiveValue: removed, by: reviewedBy }); save(); audit('memory-revoked', p.id + ' ' + p.key + (removed ? ' [removed-active]' : ' [superseded]')); refreshEntityPrompts()
         const cand = state.memoryCandidates.find((x) => x.id === p.candidateId); if (cand && removed) cand.status = 'withdrawn'
         return clone({ ok: true, promotion: p, removedActiveValue: removed })
       }
       const cand = state.memoryCandidates.find((x) => x.id === String(args.candidateId || '')); if (!cand) throw new Error('找不到候选记忆：' + String(args.candidateId || ''))
-      if (!asUser && !((cand.sourceProjectId && state.projects[cand.sourceProjectId]?.ownerSessionId === c.id) || descendant(cand.sourceSessionId, c.id))) throw new Error('该候选来自其他负责会话的项目，只有该负责会话或用户可以审核');
+      if (!asUser && !candVisibleToLead(cand, c.id)) throw new Error('该候选来自其他负责会话的项目，只有该负责会话或用户可以审核')
       if (cand.status !== 'pending') throw new Error('该候选已经审核，当前状态：' + cand.status)
-      const ws = state.workspaces[cand.workspaceId]; if (!ws || ws.kind !== 'role' || ws.parentWorkspaceId !== state.mainWorkspaceId) throw new Error('候选对应的持久角色工作区不可用')
       const at = now(); const reason = optionalText(args.reason || args.rationale, 1000); cand.reviewedAt = at; cand.reviewedBy = reviewedBy; cand.reviewReason = reason
-      if (action === 'reject') { cand.status = 'rejected'; recordMemoryHistory('reject', { candidateId: cand.id, workspaceId: ws.id, roleRef: ws.roleRef, key: cand.key, reason, by: reviewedBy }); save(); audit('memory-rejected', cand.id + ' ' + ws.roleRef + ' ' + cand.key); refreshEntityPrompts(); return clone({ ok: true, status: 'rejected', candidate: cand }) }
-      const profile = ensureEntityWorkspaceRec(ws); const existing = profile.memory.find((e) => e.key === cand.key); const revision = existing ? (Number(existing.revision) || 1) + 1 : 1
-      const promotion = { id: shortId('prom'), candidateId: cand.id, workspaceId: ws.id, roleRef: ws.roleRef, key: cand.key, value: cand.value, rationale: cand.rationale || '', sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, sourceTaskTitle: cand.sourceTaskTitle, sourceProjectId: cand.sourceProjectId || null, proposedBy: cand.proposedBy, promotedBy: reviewedBy, promotedAt: at, revision, active: true }
-      if (existing) Object.assign(existing, { value: cand.value, revision, updatedAt: at, updatedBy: reviewedBy, promotionId: promotion.id, candidateId: cand.id, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, rationale: cand.rationale || '' })
-      else { if (profile.memory.length >= entityBase.ENTRY_LIMIT) throw new Error('角色工作区记忆已满，请先清理旧经验'); profile.memory.push({ key: cand.key, value: cand.value, revision, createdAt: at, updatedAt: at, updatedBy: reviewedBy, createdBy: cand.proposedBy, promotionId: promotion.id, candidateId: cand.id, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, rationale: cand.rationale || '' }) }
-      profile.updatedAt = at; cand.status = 'promoted'; cand.promotionId = promotion.id; cand.promotedRevision = revision; ws.updatedAt = at; state.promotions.push(promotion); recordMemoryHistory('promote', { candidateId: cand.id, promotionId: promotion.id, workspaceId: ws.id, roleRef: ws.roleRef, key: cand.key, revision, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, reason, by: reviewedBy }); save(); audit('memory-promoted', promotion.id + ' ' + ws.roleRef + ' ' + cand.key + ' r' + revision + ' from ' + cand.sourceSessionId); refreshEntityPrompts()
+      if (action === 'reject') { cand.status = 'rejected'; recordMemoryHistory('reject', { candidateId: cand.id, workspaceId: cand.workspaceId || null, roleRef: cand.roleRef || null, projectId: cand.projectId || null, specialtyId: cand.specialtyId || null, scope: cand.scope || 'workspace', key: cand.key, reason, by: reviewedBy }); save(); audit('memory-rejected', cand.id + ' ' + cand.key); refreshEntityPrompts(); return clone({ ok: true, status: 'rejected', candidate: cand }) }
+      let profile
+      if (cand.scope === 'specialty') { const sp = state.specialties[cand.specialtyId]; if (!sp) throw new Error('候选对应的专长不可用'); profile = ensureEntitySpecialtyRec(sp) }
+      else if (cand.scope === 'project') { const proj = state.projects[cand.projectId]; if (!proj) throw new Error('候选对应的项目不可用'); profile = state.entities.projects[cand.projectId] || entityBase.ensureProject(state.entities, cand.projectId, { title: proj.title, createdAt: proj.createdAt, updatedAt: proj.updatedAt }) }
+      else { const ws = state.workspaces[cand.workspaceId]; if (!ws || ws.kind !== 'role' || ws.parentWorkspaceId !== state.mainWorkspaceId) throw new Error('候选对应的持久角色工作区不可用'); profile = ensureEntityWorkspaceRec(ws) }
+      const profileScope = cand.scope === 'specialty' ? 'specialty' : cand.scope === 'project' ? 'project' : 'workspace'
+      const profileId = cand.scope === 'specialty' ? cand.specialtyId : cand.scope === 'project' ? cand.projectId : cand.workspaceId
+      const existing = profile.memory.find((e) => e.key === cand.key); const revision = existing ? (Number(existing.revision) || 1) + 1 : 1
+      const promotion = { id: shortId('prom'), candidateId: cand.id, scope: profileScope, workspaceId: cand.scope === 'workspace' ? cand.workspaceId : null, roleRef: cand.roleRef || null, projectId: cand.scope === 'project' ? cand.projectId : null, specialtyId: cand.scope === 'specialty' ? cand.specialtyId : null, key: cand.key, value: cand.value, rationale: cand.rationale || '', sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, sourceTaskTitle: cand.sourceTaskTitle, sourceProjectId: cand.sourceProjectId || null, proposedBy: cand.proposedBy, promotedBy: reviewedBy, promotedAt: at, revision, active: true }
+      if (existing) { entityBase.editEntries(state.entities, profileScope, profileId, 'memory', { action: 'set', key: cand.key, value: cand.value }, reviewedBy); const e = profile.memory.find((x) => x.key === cand.key); Object.assign(e, { promotionId: promotion.id, candidateId: cand.id, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, rationale: cand.rationale || '' }) }
+      else { if (profile.memory.length >= entityBase.ENTRY_LIMIT) throw new Error('目标记忆已满，请先清理旧经验'); entityBase.editEntries(state.entities, profileScope, profileId, 'memory', { action: 'set', key: cand.key, value: cand.value }, reviewedBy); const e = profile.memory.find((x) => x.key === cand.key); Object.assign(e, { createdBy: cand.proposedBy, promotionId: promotion.id, candidateId: cand.id, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, rationale: cand.rationale || '' }) }
+      profile.updatedAt = at; cand.status = 'promoted'; cand.promotionId = promotion.id; cand.promotedRevision = revision
+      if (cand.scope === 'specialty') state.specialties[cand.specialtyId].updatedAt = at
+      else if (cand.scope === 'project') state.projects[cand.projectId].updatedAt = at
+      else state.workspaces[cand.workspaceId].updatedAt = at
+      state.promotions.push(promotion); recordMemoryHistory('promote', { candidateId: cand.id, promotionId: promotion.id, scope: profileScope, workspaceId: promotion.workspaceId, roleRef: cand.roleRef || null, projectId: promotion.projectId, specialtyId: promotion.specialtyId, key: cand.key, revision, sourceSessionId: cand.sourceSessionId, sourceTaskId: cand.sourceTaskId, reason, by: reviewedBy }); save(); audit('memory-promoted', promotion.id + ' ' + profileScope + ':' + profileId + ' ' + cand.key + ' r' + revision + ' from ' + cand.sourceSessionId); refreshEntityPrompts()
       return clone({ ok: true, status: 'promoted', promotion, entry: existing || profile.memory.find((e) => e.key === cand.key) })
     }
     if (['history', 'promotions'].includes(action)) {
       let ps = state.promotions.slice(); let hs = state.memoryHistory.slice(); const wid = optionalText(args.workspaceId || args.targetId, 100)
-      if (!isCoord) { ps = ps.filter((p) => p.workspaceId === c.workspaceId && p.sourceSessionId === c.id); hs = hs.filter((h) => h.workspaceId === c.workspaceId && h.sourceSessionId === c.id) }
-      else if (!asUser) { ps = ps.filter((p) => (p.sourceProjectId && state.projects[p.sourceProjectId]?.ownerSessionId === c.id) || descendant(p.sourceSessionId, c.id)); hs = hs.filter((h) => (h.sourceProjectId && state.projects[h.sourceProjectId]?.ownerSessionId === c.id) || descendant(h.sourceSessionId, c.id)) }
+      const ownedByProject = (pid) => !!(pid && state.projects[pid]?.ownerSessionId === c.id)
+      if (!isCoord) { ps = ps.filter((p) => (p.workspaceId === c.workspaceId && p.sourceSessionId === c.id) || (p.scope === 'project' && p.projectId === c.projectId) || (p.scope === 'specialty' && p.specialtyId === c.specialtyRef)); hs = hs.filter((h) => (h.workspaceId === c.workspaceId && h.sourceSessionId === c.id) || (h.projectId && h.projectId === c.projectId) || (h.specialtyId && h.specialtyId === c.specialtyRef)) }
+      else if (!asUser) { ps = ps.filter((p) => ownedByProject(p.projectId) || (p.sourceProjectId && ownedByProject(p.sourceProjectId)) || descendant(p.sourceSessionId, c.id)); hs = hs.filter((h) => ownedByProject(h.projectId) || (h.sourceProjectId && ownedByProject(h.sourceProjectId)) || descendant(h.sourceSessionId, c.id)) }
       if (wid) { ps = ps.filter((p) => p.workspaceId === wid); hs = hs.filter((h) => h.workspaceId === wid) }
       return clone({ ok: true, promotions: ps.slice(-100), history: hs.slice(-200) })
     }
     if (action === 'list') {
+      if (requestedScope === 'project' || requestedScope === 'specialty') return editEntry(caller, requestedScope, 'memory', Object.assign({}, args, { action: 'list' }))
       if (isWorker) { const own = state.workspaces[c.workspaceId]; const profile = own && ensureEntityWorkspaceRec(own); if (!profile) throw new Error('当前工作区档案不可用'); return clone({ ok: true, readOnly: true, targetId: own.id, scope: 'workspace', entries: profile.memory }) }
       return editEntry(caller, args.scope || 'workspace', 'memory', Object.assign({}, args, { action: 'list' }))
     }
@@ -1546,6 +1800,8 @@ export function apply(ctx, config = {}) {
     if (requestedPreset !== undefined && requestedPreset && !/^[A-Za-z0-9_.-]+$/.test(requestedPreset)) throw new Error('预设 ID 格式无效')
     if (requestedPreset !== undefined && requestedPreset && options.loadedAt && !options.presets.some((x) => x.id === requestedPreset && !x.broken)) throw new Error('DSH 预设不存在或损坏：' + requestedPreset)
     const readModel = (inputModel) => { const m = {}; if (inputModel && typeof inputModel === 'object') for (const k of ['provider', 'model', 'reasoningEffort']) { const v = optionalText(inputModel[k], 180); if (v) m[k] = v } if (m.reasoningEffort && !validEffort(m.reasoningEffort, undefined)) throw new Error('角色卡思考档位格式无效'); return Object.keys(m).length ? m : undefined }
+    const at = now()
+    const prev = existingRole ? { label: existingRole.label, name: existingRole.name, instructions: existingRole.instructions || '' } : null
     if (existingRole && wasBuiltin) {
       existingRole.label = label; existingRole.name = name; existingRole.instructions = instructions
       if (input.model && typeof input.model === 'object') existingRole.model = readModel(input.model)
@@ -1553,26 +1809,42 @@ export function apply(ctx, config = {}) {
       if (requestedPreset !== undefined) { if (requestedPreset) existingRole.preset = requestedPreset; else delete existingRole.preset }
       if (!existingRole.workspaceId) delete existingRole.workspaceId
       if (!existingRole.model) delete existingRole.model
+    } else if (existingRole) {
+      existingRole.label = label; existingRole.name = name; existingRole.instructions = instructions
+      if (input.model && typeof input.model === 'object') existingRole.model = readModel(input.model)
+      else if (input.clearModel) existingRole.model = undefined
+      if (requestedPreset !== undefined) { if (requestedPreset) existingRole.preset = requestedPreset; else delete existingRole.preset }
+      if (!existingRole.model) delete existingRole.model
     } else {
-      const r = { id, label, name, instructions, builtin: wasBuiltin }
-      if (input.model && typeof input.model === 'object') { const m = readModel(input.model); if (m) r.model = m } else if (existingRole && existingRole.model && !input.clearModel) r.model = existingRole.model
-      if (requestedPreset !== undefined) { if (requestedPreset) r.preset = requestedPreset } else if (existingRole && existingRole.preset && !input.clearPreset) r.preset = existingRole.preset
-      if (existingRole && existingRole.workspaceId) r.workspaceId = existingRole.workspaceId
+      const r = { id, label, name, instructions, builtin: false, version: 0, versions: [], createdAt: at, updatedBy: 'user' }
+      if (input.model && typeof input.model === 'object') { const m = readModel(input.model); if (m) r.model = m }
+      if (requestedPreset) r.preset = requestedPreset
       state.roles[id] = r
     }
     const r = state.roles[id]
+    const changed = !prev || prev.label !== r.label || prev.name !== r.name || prev.instructions !== r.instructions
+    if (changed) {
+      if (prev) { r.version = (Number(r.version) || 1) + 1; if (!Array.isArray(r.versions)) r.versions = [{ version: r.version - 1, label: prev.label, name: prev.name, instructions: prev.instructions, at: r.createdAt || at, by: 'system' }] }
+      else { r.version = 1; r.versions = [] }
+      r.versions.push({ version: r.version, label: r.label, name: r.name, instructions: r.instructions || '', at, by: 'user' })
+      if (r.versions.length > 50) r.versions = r.versions.slice(-50)
+      r.updatedAt = at; r.updatedBy = 'user'
+    }
+    syncDefaultSpecialty(r, at, 'user')
     for (const w of Object.values(state.workspaces)) {
       if (!w || w.kind !== 'role' || w.roleRef !== id) continue
       const profile = ensureEntityWorkspaceRec(w)
-      profile.roleCard = { label: r.label, name: r.name || r.label, instructions: r.instructions, roleRef: r.id, source: 'role-template' }; profile.updatedAt = now()
+      profile.roleCard = { label: r.label, name: r.name || r.label, instructions: r.instructions, roleRef: r.id, source: 'role-template' }; profile.updatedAt = at
     }
     const workspaceRenames = []
     for (const w of Object.values(state.workspaces)) {
       if (!w || w.kind !== 'role' || w.roleRef !== id) continue
+      const busy = Object.values(state.sessions).some((s) => s && s.workspaceId === w.id && s.kind === 'worker' && !s.retiredAt && hasOpenTasksOf(s.id))
+      if (busy) continue
       const oldLabel = w.roleLabel || label
       const oldDesired = roleWorkspaceName({ label: oldLabel, name: w.roleName || name })
       const desired = roleWorkspaceName(r)
-      w.roleLabel = label; w.roleName = name; w.updatedAt = now()
+      w.roleLabel = label; w.roleName = name; w.updatedAt = at
       if (w.name !== desired) {
         const desiredUnique = w.name === oldDesired || !w.name ? desired : uniqueWorkspaceName(w.parentWorkspaceId, desired)
         w.name = desiredUnique
@@ -1580,18 +1852,35 @@ export function apply(ctx, config = {}) {
       }
     }
     for (const rec of Object.values(state.sessions)) {
-      if (rec.roleRef !== id || rec.kind === 'retired' || rec.kind === 'legacy') continue
-      const oldLabel = rec.roleLabel || label; rec.roleLabel = label; rec.roleName = name; rec.updatedAt = now()
-      const ws = state.workspaces[rec.workspaceId]
-      if (!rec.locked && ws && ws.kind === 'role' && typeof rec.seat === 'number') {
-        const targetName = ws.name + ' · ' + seatLabel(rec.seat)
-        if (rec.name !== targetName) {
-          rec.name = uniqueSessionName(rec.workspaceId, targetName, rec.id)
-          const ag = ctx.agents.get(rec.id); if (ag) { try { ctx.sessionTitle.rename(ag.session, rec.name) } catch (e) { warn('role rename failed', rec.id, e && e.message || String(e)) } }
+      if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') continue
+      if (rec.roleRef !== id) continue
+      if (rec.kind === 'worker') {
+        // 在跑/待验收（有未结束任务）的会话保持原 label/instructions/版本快照，不被全局编辑中途改提示词；仅空闲席在新版本派发时用新快照。
+        if (hasOpenTasksOf(rec.id)) continue
+        if (rec.specialtyRef && rec.specialtyRef !== defaultSpecialtyId(id)) continue
+        rec.roleLabel = label; rec.roleName = name; rec.updatedAt = at
+        rec.specialtyRef = defaultSpecialtyId(id); rec.specialtyVersion = r.version; rec.specialtySnapshot = snapshotSpecialty(state.specialties[defaultSpecialtyId(id)])
+        const ws = state.workspaces[rec.workspaceId]
+        if (!rec.locked && ws && ws.kind === 'role' && typeof rec.seat === 'number') {
+          const targetName = ws.name + ' · ' + seatLabel(rec.seat)
+          if (rec.name !== targetName) {
+            rec.name = uniqueSessionName(rec.workspaceId, targetName, rec.id)
+            const ag = ctx.agents.get(rec.id); if (ag) { try { ctx.sessionTitle.rename(ag.session, rec.name) } catch (e) { warn('role rename failed', rec.id, e && e.message || String(e)) } }
+          }
+        }
+        const rt = runtime.get(rec.id); if (rt) refreshPrompt(rt.agent, rec)
+        audit('role-ref-sync', rec.id + ' ' + label + ' · ' + name + ' v' + r.version)
+      } else {
+        rec.roleLabel = label; rec.roleName = name; rec.updatedAt = at
+        const ws = state.workspaces[rec.workspaceId]
+        if (!rec.locked && ws && ws.kind === 'role' && typeof rec.seat === 'number') {
+          const targetName = ws.name + ' · ' + seatLabel(rec.seat)
+          if (rec.name !== targetName) {
+            rec.name = uniqueSessionName(rec.workspaceId, targetName, rec.id)
+            const ag = ctx.agents.get(rec.id); if (ag) { try { ctx.sessionTitle.rename(ag.session, rec.name) } catch (e) { warn('role rename failed', rec.id, e && e.message || String(e)) } }
+          }
         }
       }
-      const rt = runtime.get(rec.id); if (rt) refreshPrompt(rt.agent, rec)
-      audit('role-ref-sync', rec.id + ' ' + oldLabel + ' → ' + label + ' · ' + name)
     }
     save()
     for (const { w, oldLabel } of workspaceRenames) {
@@ -1599,8 +1888,207 @@ export function apply(ctx, config = {}) {
       if (nw) { try { void Promise.resolve(nw.setTitle(w.name)).catch((e) => warn('role workspace rename failed', w.id, e && e.message || String(e))) } catch (e) { warn('role workspace rename failed', w.id, e && e.message || String(e)) } }
       audit('role-workspace-renamed', w.id + ' ' + oldLabel + ' → ' + label + ' · ' + name + ' → ' + w.name)
     }
-    save(); audit('role-save', id + ' ' + label + ' · ' + name)
+    save(); audit('role-save', id + ' ' + label + ' · ' + name + ' v' + r.version)
     return { ok: true, role: clone(r), affectedWorkspaces: workspaceRenames.map((x) => ({ id: x.w.id, name: x.w.name })) }
+  }
+  function specialtyForRole(roleRef) { return Object.values(state.specialties).filter((sp) => sp && sp.roleRef === roleRef) }
+  function specialtySummary(sp) {
+    const tasks = Object.values(state.tasks).filter((t) => t.specialtyRef === sp.id)
+    const sessions = Object.values(state.sessions).filter((s) => s && s.kind === 'worker' && !s.retiredAt && s.specialtyRef === sp.id && Number(s.specialtyVersion) === Number(sp.version))
+    const activeTasks = tasks.filter((t) => ['queued', 'running', 'waiting', 'blocked', 'needs_report', 'submitted', 'interrupted'].includes(t.status))
+    const prof = state.entities.specialties[sp.id]
+    return { id: sp.id, roleRef: sp.roleRef, label: sp.label, name: sp.name, instructions: String(sp.instructions || '').slice(0, 600), status: sp.status || 'active', version: Number(sp.version) || 1, isDefault: !!sp.isDefault, builtin: !!sp.builtin, createdAt: sp.createdAt, updatedAt: sp.updatedAt, createdBy: sp.createdBy || 'system', updatedBy: sp.updatedBy || 'system', usage: { tasks: tasks.length, activeTasks: activeTasks.length, sessions: sessions.length }, memoryCount: prof ? prof.memory.length : 0, versions: (Array.isArray(sp.versions) ? sp.versions : []).slice(-12).map((v) => ({ version: v.version, label: v.label, name: v.name, at: v.at, by: v.by, status: v.status })) }
+  }
+  function snapshotSpecialty(sp) { return { ref: sp.id, label: sp.label, name: sp.name, instructions: sp.instructions || '', version: Number(sp.version) || 1 } }
+  function proposalSummary(p) { return { id: p.id, kind: p.kind || 'create', roleRef: p.roleRef, specialtyId: p.specialtyId, label: p.label, name: p.name, instructions: p.instructions, reason: p.reason, status: p.status, createdBy: p.createdBy, createdByName: p.createdByName, createdAt: p.createdAt, updatedAt: p.updatedAt, decidedAt: p.decidedAt, decidedBy: p.decidedBy, decisionReason: p.decisionReason, taskId: p.taskId || null, projectId: p.projectId || null, createdSpecialtyVersion: p.createdSpecialtyVersion } }
+  function hasOpenTasksOf(sessionId) { return Object.values(state.tasks).some((t) => t && t.sessionId === sessionId && !['completed', 'cancelled', 'failed'].includes(t.status)) }
+  function bumpRoleVersion(role, at, by) {
+    role.version = (Number(role.version) || 1) + 1
+    if (!Array.isArray(role.versions)) role.versions = []
+    role.versions.push({ version: role.version, label: role.label, name: role.name, instructions: role.instructions || '', at, by })
+    if (role.versions.length > 50) role.versions = role.versions.slice(-50)
+  }
+  function syncDefaultSpecialty(role, at, by) {
+    const sp = state.specialties[defaultSpecialtyId(role.id)]
+    if (!sp) { ensureDefaultSpecialtyForRole(state, role, at); return }
+    const ver = Number(role.version) || 1
+    sp.label = role.label; sp.name = role.name; sp.instructions = role.instructions || ''
+    if (!Array.isArray(sp.versions)) sp.versions = []
+    if (Number(sp.version) !== ver) { sp.version = ver; sp.versions.push({ version: ver, label: sp.label, name: sp.name, instructions: sp.instructions, status: sp.status || 'active', at, by }); if (sp.versions.length > 50) sp.versions = sp.versions.slice(-50) }
+    sp.updatedAt = at; sp.updatedBy = by
+    entityBase.ensureSpecialty(state.entities, sp.id, { roleRef: sp.roleRef, title: specialtyTitle(sp) })
+  }
+  function refreshIdleSpecialtySessions(sp) {
+    for (const rec of Object.values(state.sessions)) {
+      if (!rec || rec.kind !== 'worker' || rec.retiredAt || rec.legacy) continue
+      if (rec.specialtyRef !== sp.id) continue
+      if (hasOpenTasksOf(rec.id)) continue
+      rec.specialtyVersion = Number(sp.version) || 1; rec.specialtySnapshot = snapshotSpecialty(sp); rec.updatedAt = now()
+      const rt = runtime.get(rec.id); if (rt) refreshPrompt(rt.agent, rec)
+    }
+  }
+  function proposeSpecialty(caller, input) {
+    const c = state.sessions[caller]
+    if (input.proposalId) {
+      const prop = state.roleProposals.find((x) => x.id === String(input.proposalId) && x.status === 'pending')
+      if (!prop) throw new Error('找不到待确认提案：' + String(input.proposalId))
+      if (prop.createdBy !== caller && !(c && c.kind === 'coordinator')) throw new Error('只能修改自己提交的提案')
+      if (input.label !== undefined) prop.label = text(input.label, 24).replace(/[〔〕\n\r]/g, '').trim()
+      if (input.name !== undefined) prop.name = optionalText(input.name, 80).replace(/[〔〕\n\r]/g, ' ').trim() || prop.label
+      if (input.instructions !== undefined) prop.instructions = text(input.instructions, 12000)
+      if (input.reason !== undefined) prop.reason = text(input.reason, 2000)
+      prop.updatedAt = now(); prop.updatedBy = caller
+      save(); audit('specialty-proposal-updated', prop.id + ' ' + prop.roleRef + ' ' + prop.label)
+      return { ok: true, proposal: clone(prop), updated: true, message: '已更新待确认提案 ' + prop.id + '；仍需用户在调度台批准。' }
+    }
+    if (!c || c.kind !== 'coordinator' || c.workspaceId !== state.mainWorkspaceId) throw new Error('只有主工作区的项目负责会话可以提交专长提案；最终创建/修改只能由用户在调度台确认')
+    const roleRef = optionalText(input.roleRef, 80) || 'executor'
+    const role = state.roles[roleRef]
+    if (!role) throw new Error('角色不存在：' + roleRef)
+    const label = text(input.label, 24).replace(/[〔〕\n\r]/g, '').trim()
+    if (!label) throw new Error('专长建议名称（label）必填')
+    const name = optionalText(input.name, 80).replace(/[〔〕\n\r]/g, ' ').trim() || label
+    const instructions = text(input.instructions, 12000)
+    const reason = text(input.reason, 2000)
+    const targetId = optionalText(input.specialtyId, 80)
+    const target = targetId ? state.specialties[targetId] : null
+    let specialtyId = targetId
+    if (target) {
+      if (target.roleRef !== roleRef) throw new Error('专长 ' + targetId + ' 属于角色 ' + target.roleRef + '，与 roleRef=' + roleRef + ' 不一致')
+    } else {
+      if (specialtyId && !/^[A-Za-z0-9_-]+$/.test(specialtyId)) throw new Error('专长 ID 只允许字母数字、下划线和连字符')
+      if (!specialtyId) specialtyId = 'sp-' + roleRef + '-' + (plainSlug(label) || shortId('x').slice(2, 10))
+      if (state.specialties[specialtyId]) throw new Error('专长 ID 已存在：' + specialtyId)
+      const same = specialtyForRole(roleRef).find((sp) => sp.label === label && sp.name === name)
+      if (same) return { ok: true, existing: { id: same.id, label: same.label, name: same.name, status: same.status }, message: '已有同名专长「' + same.label + ' · ' + same.name + '」（' + same.id + '，状态 ' + same.status + '）' + (same.status === 'active' ? '，可直接用 specialtyRef=' + same.id + ' 派发，无需新建。' : '，已停用；请用户重新启用或更换专长。') }
+      const activeCount = specialtyForRole(roleRef).filter((sp) => sp.status === 'active').length
+      if (activeCount >= MAX_SPECIALTIES_PER_ROLE) throw new Error('角色「' + role.label + '」已有 ' + activeCount + ' 个活跃专长（上限 ' + MAX_SPECIALTIES_PER_ROLE + '）。请提示用户停用、合并或替换现有专长，不能绕过上限新增。')
+    }
+    const kind = target ? 'update' : 'create'
+    const pending = state.roleProposals.find((x) => x.status === 'pending' && x.roleRef === roleRef && ((target && x.kind === 'update' && x.specialtyId === specialtyId) || (!target && x.kind === 'create' && x.specialtyId === specialtyId)))
+    if (pending) {
+      pending.label = label; pending.name = name; pending.instructions = instructions; pending.reason = reason; pending.updatedAt = now(); pending.updatedBy = caller
+      save(); audit('specialty-proposal-updated', pending.id + ' ' + roleRef + ' ' + label)
+      return { ok: true, proposal: clone(pending), updated: true, message: '已有同范围待确认提案 ' + pending.id + '，已更新内容；需用户在调度台确认，不会自动创建。' }
+    }
+    const rejected = state.roleProposals.filter((x) => x.status === 'rejected' && x.kind === kind && x.roleRef === roleRef && x.specialtyId === specialtyId).sort((a, b) => String(b.decidedAt || b.updatedAt).localeCompare(String(a.decidedAt || a.updatedAt)))[0]
+    if (rejected && rejected.label === label && rejected.name === name && rejected.instructions === instructions) throw new Error('该专长提案已被用户拒绝且范围没有实质变化，请勿重复提交（提案 ' + rejected.id + '）。请改用最接近的现有专长，或请用户处理。')
+    const at = now()
+    const proposal = { id: shortId('prop'), kind, roleRef, specialtyId, label, name, instructions, reason, status: 'pending', createdBy: caller, createdByName: c.name, createdAt: at, updatedAt: at }
+    state.roleProposals.push(proposal)
+    if (state.roleProposals.length > 500) state.roleProposals = state.roleProposals.slice(-500)
+    save(); audit('specialty-proposed', proposal.id + ' ' + kind + ' ' + roleRef + ' ' + label + ' by ' + caller)
+    return { ok: true, proposal: clone(proposal), message: (kind === 'update' ? '已提交专长修改提案' : '已提交新专长提案') + ' ' + proposal.id + '；需用户在调度台「待确认提案」点击批准后才会创建/生效（AI 或聊天确认不算授权）。' }
+  }
+  function decideProposal(proposalId, approve, reason) {
+    const prop = state.roleProposals.find((x) => x.id === String(proposalId || ''))
+    if (!prop) throw new Error('找不到提案：' + String(proposalId || ''))
+    if (prop.status !== 'pending') throw new Error('该提案已处理（' + prop.status + '）')
+    const at = now(); const why = optionalText(reason, 1000)
+    const task = prop.taskId ? state.tasks[prop.taskId] : null
+    if (!approve) {
+      prop.status = 'rejected'; prop.decidedAt = at; prop.decidedBy = 'user'; prop.decisionReason = why; prop.updatedAt = at
+      if (task && task.status === 'waiting' && task.waitingOnProposal === prop.id) {
+        task.status = 'cancelled'; task.result = '专长提案被用户拒绝，未派发'; task.waitingOnProposal = undefined; task.queueReason = undefined; task.updatedAt = at
+        const parent = state.sessions[task.parentSessionId]
+        if (parent) { enqueue('user', parent.id, task.id, 'question', '用户在调度台拒绝了专长提案「' + prop.label + ' · ' + prop.name + '」（' + prop.id + '）' + (why ? '，原因：' + why : '') + '。任务草案「' + task.title + '」(' + task.id + ') 未派发并已取消。请改用最接近的现有专长重新 orch_dispatch（用 specialtyRef 指定专长），或向用户确认取消该任务。'); parent.lastUpdateAt = at; parent.lastUpdate = '专长提案被拒：' + prop.label }
+      }
+      save(); audit('specialty-proposal-rejected', prop.id + ' ' + prop.roleRef + ' ' + prop.label)
+      return { ok: true, proposal: clone(prop), taskId: prop.taskId || null }
+    }
+    let spec = state.specialties[prop.specialtyId]
+    if (prop.kind === 'create' && spec) throw new Error('同名专长已存在：' + prop.specialtyId + '，无需重复创建')
+    if (prop.kind === 'update' && !spec) throw new Error('要修改的专长不存在：' + prop.specialtyId)
+    if (prop.kind === 'create') {
+      const activeCount = specialtyForRole(prop.roleRef).filter((sp) => sp.status === 'active').length
+      if (activeCount >= MAX_SPECIALTIES_PER_ROLE) throw new Error('角色已有 ' + activeCount + ' 个活跃专长（上限 ' + MAX_SPECIALTIES_PER_ROLE + '），请先停用或合并现有专长再批准')
+      spec = state.specialties[prop.specialtyId] = { id: prop.specialtyId, roleRef: prop.roleRef, label: prop.label, name: prop.name, instructions: prop.instructions, status: 'active', version: 1, isDefault: false, builtin: false, createdAt: at, updatedAt: at, createdBy: 'user', updatedBy: 'user', proposedBy: prop.createdBy, versions: [{ version: 1, label: prop.label, name: prop.name, instructions: prop.instructions, status: 'active', at, by: 'user' }] }
+      entityBase.ensureSpecialty(state.entities, spec.id, { roleRef: spec.roleRef, title: specialtyTitle(spec), createdAt: at, updatedAt: at })
+    } else {
+      const next = (Number(spec.version) || 1) + 1
+      spec.label = prop.label; spec.name = prop.name; spec.instructions = prop.instructions; spec.version = next; spec.updatedAt = at; spec.updatedBy = 'user'
+      if (!Array.isArray(spec.versions)) spec.versions = []
+      spec.versions.push({ version: next, label: spec.label, name: spec.name, instructions: spec.instructions, status: spec.status || 'active', at, by: 'user' })
+      if (spec.isDefault && state.roles[spec.roleRef]) { const role = state.roles[spec.roleRef]; role.label = spec.label; role.name = spec.name; role.instructions = spec.instructions; bumpRoleVersion(role, at, 'user'); spec.version = role.version }
+      entityBase.ensureSpecialty(state.entities, spec.id, { roleRef: spec.roleRef, title: specialtyTitle(spec) })
+      refreshIdleSpecialtySessions(spec)
+    }
+    prop.status = 'approved'; prop.decidedAt = at; prop.decidedBy = 'user'; prop.decisionReason = why; prop.updatedAt = at; prop.createdSpecialtyVersion = spec.version
+    if (task && task.status === 'waiting' && task.waitingOnProposal === prop.id) {
+      task.specialtyRef = spec.id; task.specialtyVersion = spec.version; task.specialtyLabel = spec.label; task.waitingOnProposal = undefined
+      if (!task.sessionId) task.needsSeat = true
+      task.status = task.waitingFor && task.waitingFor.length ? 'waiting' : 'queued'; task.waitingReason = undefined; task.updatedAt = at
+      if (task.projectId && state.projects[task.projectId] && state.projects[task.projectId].status === 'open') { state.projects[task.projectId].status = 'in_progress'; state.projects[task.projectId].updatedAt = at }
+      const parent = state.sessions[task.parentSessionId]
+      if (parent) { enqueue('user', parent.id, task.id, 'question', '用户在调度台批准了专长提案「' + spec.label + ' · ' + spec.name + '」（' + spec.id + ' v' + spec.version + '）。任务草案「' + task.title + '」(' + task.id + ') 已进入调度队列并派发，无需重复派发。'); parent.lastUpdateAt = at; parent.lastUpdate = '专长提案已批准：' + spec.label }
+    }
+    save(); audit('specialty-proposal-approved', prop.id + ' ' + spec.id + ' v' + spec.version)
+    refreshEntityPrompts(); void kickScheduler()
+    return { ok: true, proposal: clone(prop), specialty: clone(spec), taskId: prop.taskId || null }
+  }
+  function saveSpecialty(args) {
+    const input = args.specialty || args
+    const label = text(input.label, 24).replace(/[〔〕\n\r]/g, '').trim()
+    const name = optionalText(input.name, 80).replace(/[〔〕\n\r]/g, ' ').trim() || label
+    const instructions = text(input.instructions, 12000)
+    const id = optionalText(input.id || input.specialtyId, 80)
+    const at = now()
+    if (id) {
+      const sp = state.specialties[id]; if (!sp) throw new Error('专长不存在：' + id)
+      const next = (Number(sp.version) || 1) + 1
+      sp.label = label; sp.name = name; sp.instructions = instructions; sp.version = next; sp.updatedAt = at; sp.updatedBy = 'user'
+      if (!Array.isArray(sp.versions)) sp.versions = []
+      sp.versions.push({ version: next, label, name, instructions, status: sp.status || 'active', at, by: 'user' })
+      if (sp.isDefault && state.roles[sp.roleRef]) {
+        const role = state.roles[sp.roleRef]; role.label = label; role.name = name; role.instructions = instructions; bumpRoleVersion(role, at, 'user')
+        syncDefaultSpecialty(role, at, 'user')
+      } else entityBase.ensureSpecialty(state.entities, sp.id, { roleRef: sp.roleRef, title: specialtyTitle(sp) })
+      refreshIdleSpecialtySessions(sp)
+      save(); audit('specialty-saved', sp.id + ' v' + sp.version)
+      return { ok: true, specialty: clone(sp) }
+    }
+    const roleRef = optionalText(input.roleRef, 80)
+    if (!roleRef || !state.roles[roleRef]) throw new Error('请指定存在该角色的 roleRef，如 developer')
+    const activeCount = specialtyForRole(roleRef).filter((sp) => sp.status === 'active').length
+    if (activeCount >= MAX_SPECIALTIES_PER_ROLE) throw new Error('该角色活跃专长已达上限 ' + MAX_SPECIALTIES_PER_ROLE + '，请先停用或合并')
+    const same = specialtyForRole(roleRef).find((sp) => sp.label === label && sp.name === name)
+    if (same) throw new Error('同角色已存在同名专长：' + same.id)
+    const wanted = optionalText(input.newId, 80)
+    const newId = wanted && /^[A-Za-z0-9_-]+$/.test(wanted) ? wanted : 'sp-' + roleRef + '-' + (plainSlug(label) || shortId('x').slice(2, 10))
+    if (state.specialties[newId]) throw new Error('专长 ID 已存在：' + newId)
+    const sp = state.specialties[newId] = { id: newId, roleRef, label, name, instructions, status: 'active', version: 1, isDefault: false, builtin: false, createdAt: at, updatedAt: at, createdBy: 'user', updatedBy: 'user', versions: [{ version: 1, label, name, instructions, status: 'active', at, by: 'user' }] }
+    entityBase.ensureSpecialty(state.entities, sp.id, { roleRef, title: specialtyTitle(sp), createdAt: at, updatedAt: at })
+    save(); audit('specialty-created', sp.id + ' ' + roleRef + ' ' + label)
+    return { ok: true, specialty: clone(sp) }
+  }
+  function setSpecialtyStatus(id, active) {
+    const sp = state.specialties[String(id || '')]; if (!sp) throw new Error('专长不存在：' + String(id || ''))
+    if (sp.isDefault && !active) throw new Error('默认专长不能停用；可改为新增/停用其他专长，或保留默认专长')
+    if (active) {
+      if (sp.status === 'active') return { ok: true, specialty: clone(sp) }
+      const activeCount = specialtyForRole(sp.roleRef).filter((x) => x.status === 'active').length
+      if (activeCount >= MAX_SPECIALTIES_PER_ROLE) throw new Error('该角色活跃专长已达上限 ' + MAX_SPECIALTIES_PER_ROLE + '，请先停用另一个')
+      sp.status = 'active'
+    } else sp.status = 'inactive'
+    sp.updatedAt = now(); sp.updatedBy = 'user'; save(); audit('specialty-status', sp.id + ' ' + sp.status)
+    return { ok: true, specialty: clone(sp) }
+  }
+  function specialtyTool(caller, args) {
+    const c = state.sessions[caller]
+    if (!c || c.kind !== 'coordinator') throw new Error('只有项目负责会话可以查询或提议专长')
+    const action = String(args.action || 'list')
+    if (action === 'list') {
+      const roleRef = optionalText(args.roleRef, 80)
+      const list = Object.values(state.specialties).filter((sp) => !roleRef || sp.roleRef === roleRef).map(specialtySummary)
+      const pending = state.roleProposals.filter((x) => x.status === 'pending' && (!roleRef || x.roleRef === roleRef)).map(proposalSummary)
+      return clone({ ok: true, specialties: list, pending })
+    }
+    if (action === 'get') {
+      const sp = state.specialties[String(args.specialtyId || '')]; if (!sp) throw new Error('专长不存在：' + String(args.specialtyId || ''))
+      return clone({ ok: true, specialty: Object.assign(specialtySummary(sp), { instructions: sp.instructions || '' }), memory: state.entities.specialties[sp.id]?.memory || [], versions: sp.versions || [] })
+    }
+    if (action === 'propose' || action === 'updateProposal') { return clone(proposeSpecialty(caller, args)) }
+    throw new Error('专长动作只能是 list/get/propose/updateProposal；创建/修改/停用只能由用户在调度台操作')
   }
   function countTasks(projectId) {
     const ts = Object.values(state.tasks).filter((t) => t.projectId === projectId); const counts = {}
@@ -1608,7 +2096,40 @@ export function apply(ctx, config = {}) {
     return { total: ts.length, counts, needsAction: (counts.submitted || 0) + (counts.failed || 0) + (counts.blocked || 0) + (counts.needs_report || 0) + (counts.interrupted || 0) }
   }
   function projectSummary(p, full = false) {
-    return { id: p.id, title: p.title, brief: full ? (p.brief || '') : String(p.brief || '').slice(0, 260), acceptance: full ? (p.acceptance || '') : String(p.acceptance || '').slice(0, 260), status: p.status, ownerSessionId: p.ownerSessionId || null, mainWorkspaceId: p.mainWorkspaceId || null, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt }
+    return { id: p.id, title: p.title, brief: full ? (p.brief || '') : String(p.brief || '').slice(0, 260), acceptance: full ? (p.acceptance || '') : String(p.acceptance || '').slice(0, 260), status: p.status, accessMode: accessModeOf(p.accessMode), members: Array.isArray(p.members) ? p.members : [], ownerSessionId: p.ownerSessionId || null, mainWorkspaceId: p.mainWorkspaceId || null, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt }
+  }
+  function normalizeProjectMembers(list) {
+    if (!Array.isArray(list)) throw new Error('members 必须是数组')
+    const out = []
+    for (const raw of list.slice(0, 100)) {
+      const id = String(raw || '').trim().slice(0, 160); if (!id) continue
+      const rec = state.sessions[id]; if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') throw new Error('成员会话不存在或不可用：' + id)
+      if (!out.includes(id)) out.push(id)
+    }
+    return out
+  }
+  function applyProjectUpdate(p, args, actor) {
+    if (args.title !== undefined) p.title = text(args.title, 120)
+    if (args.brief !== undefined) p.brief = optionalText(args.brief, 12000)
+    if (args.acceptance !== undefined) p.acceptance = optionalText(args.acceptance, 8000)
+    if (args.accessMode !== undefined) { if (!ACCESS_MODES.includes(args.accessMode)) throw new Error('accessMode 只能是 full 或 workspace'); p.accessMode = args.accessMode }
+    if (args.members !== undefined) p.members = normalizeProjectMembers(args.members)
+    if (args.status !== undefined) {
+      if (!['open', 'in_progress', 'paused', 'done', 'cancelled'].includes(args.status)) throw new Error('项目状态只能是 open/in_progress/paused/done/cancelled')
+      if (args.status === 'done') {
+        const open = Object.values(state.tasks).filter((t) => t.projectId === p.id && !['completed', 'cancelled'].includes(t.status))
+        if (open.length) throw new Error('项目仍有未结束任务，不能标记 done：' + open.map((t) => '「' + t.title + '」(' + t.status + ')').join('；') + '。请先验收或取消这些任务。')
+      }
+      if (args.status === 'cancelled') {
+        for (const t of Object.values(state.tasks)) {
+          if (t.projectId === p.id && ['queued', 'waiting'].includes(t.status)) { t.status = 'cancelled'; t.updatedAt = now(); t.result = '项目已取消'; t.queueReason = undefined; audit('task-cancelled-project', t.id) }
+        }
+      }
+      p.status = args.status
+    }
+    if (!p.accessMode) p.accessMode = 'full'; if (!Array.isArray(p.members)) p.members = []
+    p.updatedAt = now(); p.updatedBy = actor || p.updatedBy || 'user'
+    entityBase.ensureProject(state.entities, p.id, { title: p.title, updatedAt: p.updatedAt })
   }
   function projectTool(caller, args) {
     const c = state.sessions[caller]
@@ -1630,29 +2151,15 @@ export function apply(ctx, config = {}) {
     if (action === 'create') {
       if (own.filter((p) => !['done', 'cancelled'].includes(p.status)).length >= 30) throw new Error('当前负责会话进行中的项目已达 30 个，请归档已完成项目')
       const title = text(args.title, 120); const id = shortId('proj'); const at = now()
-      const p = { id, title, brief: optionalText(args.brief, 12000), acceptance: optionalText(args.acceptance, 8000), status: 'open', ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at }
-      state.projects[id] = p; save(); audit('project-created', id + ' ' + title + ' by ' + caller)
+      if (args.accessMode !== undefined && !ACCESS_MODES.includes(args.accessMode)) throw new Error('accessMode 只能是 full 或 workspace')
+      const p = { id, title, brief: optionalText(args.brief, 12000), acceptance: optionalText(args.acceptance, 8000), status: 'open', accessMode: accessModeOf(args.accessMode), members: args.members !== undefined ? normalizeProjectMembers(args.members) : [], ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at }
+      state.projects[id] = p; entityBase.ensureProject(state.entities, id, { title, createdAt: at, updatedAt: at }); save(); audit('project-created', id + ' ' + title + ' by ' + caller)
       return clone({ ok: true, project: projectSummary(p, true) })
     }
     if (action === 'update') {
       const p = state.projects[String(args.projectId || '')]; if (!p || p.ownerSessionId !== caller) throw new Error('找不到你负责的该项目')
-      if (args.title !== undefined) p.title = text(args.title, 120)
-      if (args.brief !== undefined) p.brief = optionalText(args.brief, 12000)
-      if (args.acceptance !== undefined) p.acceptance = optionalText(args.acceptance, 8000)
-      if (args.status !== undefined) {
-        if (!['open', 'in_progress', 'paused', 'done', 'cancelled'].includes(args.status)) throw new Error('项目状态只能是 open/in_progress/paused/done/cancelled')
-        if (args.status === 'done') {
-          const open = Object.values(state.tasks).filter((t) => t.projectId === p.id && !['completed', 'cancelled'].includes(t.status))
-          if (open.length) throw new Error('项目仍有未结束任务，不能标记 done：' + open.map((t) => '「' + t.title + '」(' + t.status + ')').join('；') + '。请先验收或取消这些任务。')
-        }
-        if (args.status === 'cancelled') {
-          for (const t of Object.values(state.tasks)) {
-            if (t.projectId === p.id && ['queued', 'waiting'].includes(t.status)) { t.status = 'cancelled'; t.updatedAt = now(); t.result = '项目已取消'; t.queueReason = undefined; audit('task-cancelled-project', t.id) }
-          }
-        }
-        p.status = args.status
-      }
-      p.updatedAt = now(); save(); audit('project-updated', p.id + ' ' + p.status + ' by ' + caller)
+      applyProjectUpdate(p, args, caller)
+      save(); audit('project-updated', p.id + ' ' + p.status + ' ' + accessModeOf(p.accessMode) + ' by ' + caller)
       return clone({ ok: true, project: projectSummary(p, true) })
     }
     throw new Error('项目动作只能是 list/get/create/update')
@@ -1955,15 +2462,16 @@ export function apply(ctx, config = {}) {
     }
     tools['orch_' + n] = { name: 'orch_' + n, description, parameters, output: { schema: { type: 'object' }, render(args, value) { return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] } }, execute: guarded }
   }
-  tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态') }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
+  tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态'), accessMode: en(['full', 'workspace'], '项目访问模式：full=完全访问（danger-full-access），workspace=仅工作区可写；默认 full，仅影响之后派发'), members: { type: 'array', items: { type: 'string' }, description: '可选：项目成员会话 ID；成员可读写该项目级记忆' } }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
   tool('profile', '所有工作区/会话通用档案工具。get 查看自己的角色卡、私有记忆与状态；updateRole/resetRole 只改本会话角色卡；setMemory/deleteMemory、setState/deleteState 只改本会话私有档案（同名更新传 expectedRevision，冲突会拒绝）。rememberPreference 仅负责会话记录用户明确偏好，必须附用户原话 quote；observePreference 可记录猜测为候选，不能自行确认。共同规范不要写入私有档案。', schema({ action: en(['get', 'updateRole', 'resetRole', 'setMemory', 'deleteMemory', 'setState', 'deleteState', 'rememberPreference', 'observePreference'], '档案操作'), key: str('记忆/状态/偏好键'), value: str('值（精简、长期有用）'), expectedRevision: { type: 'number', description: '更新已有条目时的版本号，先读取避免覆盖' }, label: str('本会话职责短标签'), name: str('本会话角色名'), instructions: str('本会话职责与行为说明'), quote: str('用户明确说过的原话/明确指示，用于 confirmed 偏好'), scope: str('偏好作用域，如 global 或项目主题'), confidence: en(['low', 'medium', 'high'], '观察的置信度；候选仍待用户确认') }, ['action']), async (args, exec) => profileTool(exec.agent && exec.agent.id, args))
   tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
-  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
+  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), specialtyRef: str('可选：执行专长 ID；先 orch_specialty list 查该角色可用专长，省略用角色默认专长'), specialtyProposal: { type: 'object', description: '可选：当现有专长都不合适时提议新专长（label、name、instructions、reason）；不会立即创建，任务保持等待直到用户批准或拒绝', properties: { label: str('专长短标签'), name: str('专长名称'), instructions: str('专长职责说明'), reason: str('为什么需要新专长') }, additionalProperties: false }, sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
   tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地文件会在封存时记录 SHA-256，验收前变化或缺失将阻止验收' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
-  const entrySchema = schema({ scope: en(['session', 'workspace'], '存储范围：session 私有，workspace 共享'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID') }, [])
+  const entrySchema = schema({ scope: en(['session', 'workspace', 'project', 'specialty'], '存储范围：session 私有；workspace 角色/工作区共享；project 项目级（仅本项目 owner/成员/用户）；specialty 专长共享（该专长所有项目可用）'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID'), projectId: str('目标项目 ID（scope=project）'), specialtyId: str('目标专长 ID（scope=specialty）') }, [])
   tool('memory', '共享记忆与角色经验治理。会话私有细节用 orch_memory(scope=session) 或 orch_profile；成员不能直接写工作区。长期可复用角色经验用 propose 提候选，由负责会话/用户审核晋升；成员只能列出自己会话的私有档案或所属角色工作区，负责会话只能看自己项目和角色模板相关候选。', entrySchema, async (args, exec) => memoryTool(exec.agent && exec.agent.id, args))
   tool('state', '读写记忆之外的动态状态（phase/summary/blocker/next）。成员/edit 仅本会话私有状态；负责会话可管理自己和本项目成员的私有状态；共享状态由用户或负责会话管理。条目上限120，同名更新建议带 expectedRevision。', entrySchema, async (args, exec) => editEntry(exec.agent && exec.agent.id, args.scope || 'session', 'stateEntries', args))
-  tool('role', '项目负责会话管理持久角色模板（长生命周期职责），不是项目或会话角色卡。先列表复用；只有新的长期职责才新增；label 是稳定短标签、name 是角色名，不含任务名。可设置可选模型/思考档位覆盖；普通会话请用 orch_profile 改自己的角色卡。', schema({ action: en(['list', 'save'], '操作'), role: { type: 'object', properties: { id: str('可选角色 ID'), label: str('稳定职责标签，如 调研'), name: str('角色名，如 调研员；不要包含任务标题'), instructions: str('角色行为边界与汇报要求'), preset: str('可选 DSH Agent 预设'), clearPreset: { type: 'boolean' }, model: { type: 'object', properties: { provider: str('提供方'), model: str('模型 ID'), reasoningEffort: str('思考强度') }, additionalProperties: false } }, additionalProperties: false } }), async (args, exec) => { const caller = state.sessions[exec.agent && exec.agent.id]; if (!caller || caller.kind !== 'coordinator') throw new Error('只有项目负责会话可以管理角色模板'); if (args.action === 'list') return { ok: true, roles: clone(state.roles) }; return saveRole(args) })
+  tool('role', '项目负责会话查看角色模板（长生命周期职责）。v0.6 起角色/专长由用户通过调度台维护：AI 只能 list 查看，或建议用户新增/修改；新专长用 orch_specialty(propose) 提候选，由用户批准。label 是稳定短标签、name 是角色名，不含任务名。普通会话请用 orch_profile 改自己的角色卡。', schema({ action: en(['list', 'save'], '操作'), role: { type: 'object', properties: { id: str('可选角色 ID'), label: str('稳定职责标签，如 调研'), name: str('角色名，如 调研员；不要包含任务标题'), instructions: str('角色行为边界与汇报要求'), preset: str('可选 DSH Agent 预设'), clearPreset: { type: 'boolean' }, model: { type: 'object', properties: { provider: str('提供方'), model: str('模型 ID'), reasoningEffort: str('思考强度') }, additionalProperties: false } }, additionalProperties: false } }), async (args, exec) => { const caller = state.sessions[exec.agent && exec.agent.id]; if (!caller || caller.kind !== 'coordinator') throw new Error('只有项目负责会话可以查看角色模板'); if (args.action === 'list') { const specialties = {}; for (const [rid, r] of Object.entries(state.roles)) specialties[rid] = specialtyForRole(rid).map(specialtySummary); return clone({ ok: true, roles: state.roles, specialties, note: 'v0.6 起角色/专长由用户通过调度台「角色与专长」维护；AI 只能 list 查看，新专长请用 orch_specialty propose 提候选。' }) } throw new Error('角色模板只能由用户在调度台修改；AI 只能查看或通过 orch_specialty(propose) 提议新专长，由用户批准') })
+  tool('specialty', '项目负责会话查看与提议专长（岗位方向模板，属于某个角色，所有项目可复用）。list/get 只读；propose 提交新专长建议（同角色同名 pending 去重；每角色最多 12 个启用的专长；被拒绝的同一提案无实质变化不得反复提交）；updateProposal 修改待确认的提案。AI 不能直接创建、改名、停用专长，必须由用户在调度台批准。', schema({ action: en(['list', 'get', 'propose', 'updateProposal'], '操作'), roleRef: str('所属角色 ID（list 过滤；propose 必填）'), specialtyId: str('专长 ID（get 必填）'), proposalId: str('提案 ID（updateProposal 必填）'), label: str('专长短标签，如 插件研发'), name: str('专长名称，如 DSH 截图插件研发'), instructions: str('专长职责、范围与汇报要求（不要包含具体项目事实）'), rationale: str('为什么需要该专长 / 修改原因') }, ['action']), async (args, exec) => specialtyTool(exec.agent && exec.agent.id, args))
   tool('manage', '项目负责会话管理本次派工：message 给同一成员补充指示（可恢复待澄清/待补交付），retry 重新排队失败的旧任务，cancel 取消，accept 验收提交并标记完成，reject 写清原因打回给同一成员返工，rename 改名/锁定。accept/reject 只接受 submitted 状态；不要直接批准普通聊天回复。', schema({ action: en(['message', 'retry', 'cancel', 'accept', 'reject', 'requireReview', 'rename'], '管理动作'), sessionId: str('目标成员会话 ID'), message: str('补充指示或返工要求'), taskId: str('目标任务 ID，验收/取消/重试必填'), note: str('accept/reject 的验收结论/返工原因'), confirm: { type: 'boolean', description: 'retry 中断待确认（interrupted）任务时必须为 true，表示已确认可能重复副作用' }, name: str('新主题名'), lock: { type: 'boolean', description: '可选：锁定名称' } }, ['action']), async (args, exec) => manage(exec.agent && exec.agent.id, args))
   tool('status', '只读且按调用者裁剪：负责会话仅自己的项目、任务摘要、最近未读唤醒与待确认偏好；执行成员仅自己名下任务与私有档案；普通会话仅自己的通用档案。不返回其他项目或全量日志；进度细节留在执行会话，需要核对时再下钻。', schema({}), async (args, exec) => statusTool(exec.agent && exec.agent.id))
 
@@ -2015,7 +2523,7 @@ export function apply(ctx, config = {}) {
     const statusCounts = {}
     for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
     const sessions = {}
-    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt }
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
     const workspaces = {}
     for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked }
     const projects = {}
@@ -2025,6 +2533,7 @@ export function apply(ctx, config = {}) {
       version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
       config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
       workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
+      specialties: Object.fromEntries(Object.values(state.specialties).map((sp) => [sp.id, specialtySummary(sp)])), roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
       leadWait: clone(state.leadWait), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
     } }
   }
@@ -2099,8 +2608,8 @@ export function apply(ctx, config = {}) {
       const id = text(body.id || body.sessionId, 160); const card = entityBase.setRoleCard(state.entities, 'session', id, { reset: true }, 'user'); save(); audit('entity-card-reset', id); refreshEntityPrompts(); return Object.assign(getPublicState(), { card })
     }
     if (action === 'editMemory' || action === 'editState') {
-      const scope = body.scope === 'session' ? 'session' : 'workspace'; const kind = action === 'editMemory' ? 'memory' : 'stateEntries'
-      const edited = editEntry('user', scope, kind, { action: body.operation === 'delete' || body.delete === true ? 'delete' : 'set', targetId: body.targetId || body.id || body.workspaceId, workspaceId: body.workspaceId, key: body.key, value: body.value, expectedRevision: body.expectedRevision }); return Object.assign(getPublicState(), { edit: edited })
+      const scope = ['session', 'workspace', 'project', 'specialty'].includes(body.scope) ? body.scope : 'workspace'; const kind = action === 'editMemory' ? 'memory' : 'stateEntries'
+      const edited = editEntry('user', scope, kind, { action: body.operation === 'delete' || body.delete === true ? 'delete' : 'set', targetId: body.targetId || body.id || body.workspaceId, workspaceId: body.workspaceId, projectId: body.projectId, specialtyId: body.specialtyId, key: body.key, value: body.value, expectedRevision: body.expectedRevision }); return Object.assign(getPublicState(), { edit: edited })
     }
     if (action === 'renameSession') {
       const rec = state.sessions[String(body.sessionId || '')]; if (!rec) throw new Error('会话不在编排台账中')
@@ -2118,7 +2627,12 @@ export function apply(ctx, config = {}) {
       save(); audit('user-rename-workspace', rec.id + ' ' + name); return getPublicState()
     }
     if (action === 'saveRole') { saveRole({ role: body.role || {} }); return getPublicState() }
-    if (action === 'deleteRole') { const id = String(body.roleId || ''); const r = state.roles[id]; if (!r) throw new Error('角色不存在'); if (r.builtin) throw new Error('内置角色不可删除'); if (Object.values(state.sessions).some((s) => s.roleRef === id)) throw new Error('角色正在被引用，请先把相关会话改为其他角色'); delete state.roles[id]; save(); audit('role-delete', id); return getPublicState() }
+    if (action === 'deleteRole') { const id = String(body.roleId || ''); const r = state.roles[id]; if (!r) throw new Error('角色不存在'); if (r.builtin) throw new Error('内置角色不可删除'); if (Object.values(state.sessions).some((s) => s.roleRef === id && s.kind !== 'retired' && s.kind !== 'legacy' && !s.frozen)) throw new Error('角色正在被会话引用，请先把相关会话改为其他角色或停用后保留'); if (Object.values(state.specialties).some((sp) => sp.roleRef === id && sp.status === 'active')) throw new Error('角色仍有启用的专长，请先停用或删除专长'); delete state.roles[id]; save(); audit('role-delete', id); return getPublicState() }
+    if (action === 'saveSpecialty') { const out = saveSpecialty(body.specialty || body); save(); audit('specialty-save', out.id + ' v' + out.version); return Object.assign(getPublicState(), { specialty: out }) }
+    if (action === 'disableSpecialty' || action === 'enableSpecialty') { setSpecialtyStatus(String(body.specialtyId || body.id || ''), action === 'enableSpecialty'); save(); audit(action, String(body.specialtyId || body.id || '')); return getPublicState() }
+    if (action === 'deleteSpecialty') { const id = String(body.specialtyId || body.id || ''); const sp = state.specialties[id]; if (!sp) throw new Error('专长不存在'); if (sp.isDefault) throw new Error('角色的默认专长不可删除，只能停用或修改'); const refTasks = Object.values(state.tasks).filter((t) => t.specialtyRef === id); if (refTasks.length) throw new Error('专长仍被任务引用（' + refTasks.length + ' 个任务），不能删除；可以停用专长，历史任务保留旧快照'); const refSeats = Object.values(state.sessions).filter((s) => s.specialtyRef === id && s.kind === 'worker'); if (refSeats.length) throw new Error('专长仍被 ' + refSeats.length + ' 个会话席位引用，不能删除；可以停用专长，让空闲席位不再派新任务'); if (state.roleProposals.some((pr) => pr.status === 'pending' && pr.roleRef === sp.roleRef && pr.name === sp.name)) throw new Error('专长有待确认提案引用，请先处理提案'); delete state.specialties[id]; if (state.entities.specialties) delete state.entities.specialties[id]; save(); audit('specialty-delete', id); return getPublicState() }
+    if (action === 'approveProposal' || action === 'rejectProposal') { const out = decideProposal(String(body.proposalId || body.id || ''), action === 'approveProposal', body.reason || body.rationale || body.decisionNote); save(); const pub = getPublicState(); pub.data.proposal = out.proposal; pub.data.taskId = out.taskId || null; return pub }
+    if (action === 'updateProject') { const p = state.projects[String(body.projectId || body.id || '')]; if (!p) throw new Error('项目不存在'); applyProjectUpdate(p, body.project || body, 'user'); save(); audit('project-user-updated', p.id + ' ' + p.status + ' ' + accessModeOf(p.accessMode)); return getPublicState() }
     if (action === 'promoteMemory' || action === 'rejectMemory' || action === 'revokeMemory') { memoryTool('user', { action: action === 'promoteMemory' ? 'promote' : action === 'rejectMemory' ? 'reject' : 'revoke', candidateId: body.candidateId, promotionId: body.promotionId, rationale: body.reason || body.rationale }, true); return getPublicState() }
     if (action === 'acceptTask' || action === 'rejectTask') { await manage('user', { action: action === 'acceptTask' ? 'accept' : 'reject', taskId: body.taskId, note: body.note || body.reason }); return getPublicState() }
     if (action === 'retryTask') { await manage('user', { action: 'retry', taskId: body.taskId, confirm: body.confirm === true }); return getPublicState() }
@@ -2171,6 +2685,21 @@ export function apply(ctx, config = {}) {
     if (!task) throw new Error('任务不存在')
     return { ok: true, data: { task: clone(task), compact: compactTask(task), project: task.projectId && state.projects[task.projectId] ? projectSummary(state.projects[task.projectId], true) : null } }
   }
+  function projectDetail(req) {
+    const q = qOf(req); const p = state.projects[q.get('id') || '']
+    if (!p) throw new Error('项目不存在')
+    const prof = state.entities && state.entities.projects && state.entities.projects[p.id]
+    const memory = prof && Array.isArray(prof.memory) ? clone(prof.memory) : []
+    return { ok: true, data: { project: Object.assign(projectSummary(p, true), { memory }) } }
+  }
+  function specialtyDetail(req) {
+    const q = qOf(req); const sp = state.specialties[q.get('id') || '']
+    if (!sp) throw new Error('专长不存在')
+    const prof = state.entities && state.entities.specialties && state.entities.specialties[sp.id]
+    const memory = prof && Array.isArray(prof.memory) ? clone(prof.memory) : []
+    const versions = Array.isArray(sp.versions) ? clone(sp.versions) : []
+    return { ok: true, data: { specialty: Object.assign(specialtySummary(sp), { instructions: String(sp.instructions || ''), memory, versionHistory: versions }) } }
+  }
   function inboxPage(req) {
     const q = qOf(req); const { offset, limit } = pageParams(q)
     const unreadOnly = q.get('unread') === '1' || q.get('unread') === 'true'
@@ -2192,6 +2721,8 @@ export function apply(ctx, config = {}) {
         if (kind === 'summary') sendJson(res, 200, getSummary())
         else if (kind === 'tasks') sendJson(res, 200, tasksPage(req))
         else if (kind === 'task') sendJson(res, 200, taskDetail(req))
+        else if (kind === 'project') sendJson(res, 200, projectDetail(req))
+        else if (kind === 'specialty') sendJson(res, 200, specialtyDetail(req))
         else if (kind === 'inbox') sendJson(res, 200, inboxPage(req))
         else sendJson(res, 200, auditPage(req))
       } catch (e) { sendJson(res, 400, { ok: false, error: e && e.message || String(e) }) }
@@ -2204,7 +2735,7 @@ export function apply(ctx, config = {}) {
     const disposers = []
     const reg = (path, handler) => { try { const d = server.register({ kind: 'exact', path: BASE + path, auth: 'required', handler }); if (typeof d === 'function') disposers.push(d) } catch (e) { warn('route register failed', path, e && e.message || String(e)) } }
     reg('state', route); reg('action', route)
-    for (const k of ['summary', 'tasks', 'task', 'inbox', 'audit']) reg(k, pageHandler(k))
+    for (const k of ['summary', 'tasks', 'task', 'inbox', 'audit', 'project', 'specialty']) reg(k, pageHandler(k))
     return () => { for (const d of disposers) { try { d() } catch { /* already */ } } }
   }, 'dsh-orchestrator:http')
   ctx.effect(() => {

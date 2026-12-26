@@ -80,7 +80,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'orch-card orch-setup' }, h('div', { className: 'orch-logo', style: { marginBottom: 14 } }, icon(24)), h('div', { className: 'orch-kicker' }, 'START HERE'), h('h3', null, '选择唯一的主工作区'), h('p', { className: 'orch-muted', style: { lineHeight: 1.8, marginTop: 0 } }, '主工作区是面向你的「前厅」。设置后，之后在这里新建的会话会自动成为总控，只能协调与分派，不会自己闷头执行。设置之前已存在的会话仍是普通会话，不会自动纳管；需要时请右键该会话选择「★ 纳为负责会话」。'), h('div', { className: 'orch-card', style: { marginTop: 16 } }, nws.length ? nws.map((w) => h('div', { key: w.id, className: 'orch-native' }, h('div', null, h('div', { style: { fontSize: 13, fontWeight: 600 } }, w.title), h('div', { className: 'orch-path' }, w.path), h('div', { className: 'orch-muted', style: { marginTop: 4, fontSize: 11 } }, w.sessionCount + ' 个会话')), h('button', { className: 'orch-btn primary', disabled: busy, onClick: () => run(() => act('setMain', { workspaceId: w.id })) }, '设为主工作区'))) : h('div', { className: 'orch-empty' }, '没有找到原生工作区。请先在左侧创建一个工作区。')), h('p', { className: 'orch-muted', style: { marginBottom: 0, marginTop: 15, lineHeight: 1.7 } }, '也可以直接在左侧工作区的「⋯」菜单里点击「设为主工作区」。只需设置一次。'))
     }
     function Overview(props) {
-      const { st, selectTask, setTab } = props
+      const { st, selectTask, setTab, run, busy } = props
       const ws = Object.values(st.workspaces || {}).filter((w) => w.id !== st.mainWorkspaceId)
       const sessions = Object.values(st.sessions || {}).filter((s) => s.kind !== 'retired')
       const tasks = Array.isArray(st.tasks) ? st.tasks : (Array.isArray(st.activeTasks) ? st.activeTasks : [])
@@ -88,6 +88,7 @@ window.__ModuleLoader__.load({
       const active = tasks.filter((t) => ['waiting', 'running', 'queued', 'blocked', 'needs_report', 'submitted', 'interrupted'].includes(t.status))
       return h(React.Fragment, null,
         legacy.length ? h('div', { className: 'orch-card orch-section', style: { borderColor: 'rgba(236,172,68,.4)', background: 'rgba(236,172,68,.065)' } }, h('strong', { style: { color: '#f3c879' } }, '注意：有 ' + legacy.length + ' 个已有会话未纳入编排'), h('div', { className: 'orch-muted', style: { lineHeight: 1.75, marginTop: 6 } }, '它们仍是可自由执行的普通会话，不是总控，也不会被 orch_dispatch 自动接管。在左侧右键目标会话（标有「未纳管」），选择「★ 纳为负责会话」即可显式转换；旧对话越长越容易残留旧指令，建议新项目先在主工作区新建会话。')) : null,
+        h(ProjectsPanel, { st, run, busy }),
         h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, '调度树'), !ws.length && !sessions.filter((s) => s.kind === 'worker').length ? h('div', { className: 'orch-muted', style: { lineHeight: 1.7 } }, '尚未派发子工作区。在主工作区新建会话后，向总控描述目标，它会通过 orch_dispatch 自动创建子工作区和执行会话。') : null,
           ws.map((w) => { const ss = sessions.filter((s) => s.workspaceId === w.id); return h('div', { key: w.id, style: { marginBottom: 14, paddingLeft: 12, borderLeft: '2px solid #3c4c73' } }, h('div', { className: 'orch-row' }, h('strong', { style: { fontSize: 13 } }, w.name), chip(w.roleLabel || '执行', 'purple'), h('span', { className: 'orch-muted' }, w.id)), ss.length ? ss.map((s) => h('div', { key: s.id, style: { marginTop: 7, marginLeft: 10, padding: '8px 10px', background: '#171a20', borderRadius: 8 } }, h('div', { className: 'orch-row' }, h('span', { style: { fontSize: 12 } }, s.name), s.roleLabel ? chip(s.roleLabel, 'gray') : null, s.locked ? chip('名称锁定', 'amber') : null, s.lost ? chip('失联', 'red') : null, s.retiredAt ? chip('已退役', 'gray') : null), h('div', { className: 'orch-muted', style: { marginTop: 4, fontSize: 10, fontFamily: 'monospace' } }, s.id), s.lastSummary ? h('div', { style: { fontSize: 11, color: '#aeb8c9', marginTop: 6, whiteSpace: 'pre-wrap', maxHeight: 60, overflow: 'hidden' } }, s.lastSummary) : null)) : h('div', { className: 'orch-muted', style: { marginTop: 6 } }, '这个子工作区还没有受管会话。')) })),
         active.length ? h('div', null, h('h3', { className: 'orch-section-title', style: { marginTop: 8 } }, '进行中的任务'), active.slice(0, 6).map((t) => h('div', { key: t.id, className: 'orch-native', style: { cursor: 'pointer' }, onClick: () => { selectTask(t.id); setTab('tasks') } }, h('div', null, h('div', { style: { fontSize: 12, fontWeight: 560 } }, t.title), h('div', { className: 'orch-muted', style: { marginTop: 4, fontSize: 11 } }, t.assigneeName)), chip((STATUS[t.status] || [t.status])[0], (STATUS[t.status] || ['', 'gray'])[1])))) : null
@@ -300,12 +301,13 @@ window.__ModuleLoader__.load({
       const roles = Object.values(st.roles || {})
       const [selected, setSelected] = useState('executor')
       const role = st.roles[selected] || roles[0]
+      const roleId = (role && role.id) || 'executor'
       const [form, setForm] = useState(() => JSON.parse(JSON.stringify(role)))
       useEffect(() => { setForm(JSON.parse(JSON.stringify(st.roles[selected] || roles[0]))) }, [selected, JSON.stringify(st.roles[selected] || {})])
       const lockedRole = form.id === 'dispatcher'
       const set = (k, v) => setForm(Object.assign({}, form, { [k]: v }))
       const setModel = (k, v) => setForm(Object.assign({}, form, { model: Object.assign({}, form.model || {}, { [k]: v }) }))
-      return h('div', { className: 'orch-split' }, h('div', null, roles.map((r) => h('div', { key: r.id, className: 'orch-role-card ' + (r.id === selected ? 'active' : ''), onClick: () => setSelected(r.id) }, h('div', { className: 'orch-row', style: { justifyContent: 'space-between' } }, h('strong', { style: { fontSize: 13 } }, '〔' + r.label + '〕'), chip(r.builtin ? '内置' : '自定义', r.builtin ? 'gray' : 'purple')), h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 6, lineHeight: 1.55, maxHeight: 56, overflow: 'hidden', whiteSpace: 'pre-wrap' } }, r.instructions), h('div', { className: 'orch-muted', style: { fontSize: 10, marginTop: 6, fontFamily: 'monospace' } }, r.id + (r.model && r.model.model ? ' · ' + r.model.model : '')))), h('button', { className: 'orch-btn', style: { width: '100%', marginTop: 5 }, onClick: () => { const id = 'role_' + Date.now().toString(36); const fresh = { id, label: '新职责', instructions: '说明这个角色的职责、允许的操作和汇报要求。', builtin: false }; setForm(fresh); setSelected(id) } }, '+ 新建角色卡')), h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, selected && !st.roles[selected] ? '新建角色卡' : '编辑角色卡'), lockedRole ? h('div', { className: 'orch-pre', style: { marginBottom: 12 } }, '〔总控〕由系统保留：唯一主工作区的新会话自动使用此角色，并只允许协调工具。该角色说明暂不支持编辑。') : null,
+      return h('div', { className: 'orch-split' }, h('div', null, roles.map((r) => h('div', { key: r.id, className: 'orch-role-card ' + (r.id === selected ? 'active' : ''), onClick: () => setSelected(r.id) }, h('div', { className: 'orch-row', style: { justifyContent: 'space-between' } }, h('strong', { style: { fontSize: 13 } }, '〔' + r.label + '〕'), chip(r.builtin ? '内置' : '自定义', r.builtin ? 'gray' : 'purple')), h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 6, lineHeight: 1.55, maxHeight: 56, overflow: 'hidden', whiteSpace: 'pre-wrap' } }, r.instructions), h('div', { className: 'orch-muted', style: { fontSize: 10, marginTop: 6, fontFamily: 'monospace' } }, r.id + (r.model && r.model.model ? ' · ' + r.model.model : '')))), h('button', { className: 'orch-btn', style: { width: '100%', marginTop: 5 }, onClick: () => { const id = 'role_' + Date.now().toString(36); const fresh = { id, label: '新职责', instructions: '说明这个角色的职责、允许的操作和汇报要求。', builtin: false }; setForm(fresh); setSelected(id) } }, '+ 新建角色卡')), h('div', { style: { minWidth: 0 } }, h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, selected && !st.roles[selected] ? '新建角色卡' : '编辑角色卡'), lockedRole ? h('div', { className: 'orch-pre', style: { marginBottom: 12 } }, '〔总控〕由系统保留：唯一主工作区的新会话自动使用此角色，并只允许协调工具。该角色说明暂不支持编辑。') : null,
           h('div', { className: 'orch-grid2' }, h('div', { className: 'orch-field' }, h('label', null, '职责标签（显示名使用〔标签〕）'), h('input', { className: 'orch-input', value: form.label || '', maxLength: 24, disabled: lockedRole, onChange: (e) => set('label', e.target.value) })), h('div', { className: 'orch-field' }, h('label', null, '稳定角色 ID'), h('input', { className: 'orch-input', value: form.id || '', disabled: true }))),
           h('div', { className: 'orch-field' }, h('label', null, '角色卡 · 职责与行为边界'), h('textarea', { className: 'orch-input', style: { minHeight: 145 }, value: form.instructions || '', disabled: lockedRole, onChange: (e) => set('instructions', e.target.value) })),
           h('div', { className: 'orch-muted', style: { marginBottom: 11, lineHeight: 1.65 } }, '标签用于命名，权限由稳定角色 ID 绑定；执行者不能自行改名或切换为总控。模型与思考强度为可选的新会话默认值，不会改动全局默认模型。'),
@@ -313,7 +315,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-muted', style: { marginBottom: 10, fontSize: 11, lineHeight: 1.7 } }, '角色名称与职责标签决定角色工作区的显示名，任务标题独立。预设留空使用执行角色默认；执行者不能自行改预设或提权。'),
           h('div', { className: 'orch-grid2' }, h('div', { className: 'orch-field' }, h('label', null, '模型覆盖（可选）'), h('select', { className: 'orch-input', value: form.model && form.model.model ? JSON.stringify([form.model.provider || '', form.model.model]) : '', onChange: (e) => { if (!e.target.value) { set('model', undefined); return } const pair = JSON.parse(e.target.value); set('model', Object.assign({}, form.model || {}, { provider: pair[0], model: pair[1] })) } }, h('option', { value: '' }, '沿用用户偏好（新会话默认）'), ((((st.runtime || {}).options || {}).models) || []).map((m) => h('option', { key: m.provider + '/' + m.model, value: JSON.stringify([m.provider, m.model]) }, m.provider + ' · ' + (m.name || m.model))), form.model && form.model.model && !((((st.runtime || {}).options || {}).models) || []).some((m) => m.model === form.model.model && m.provider === form.model.provider) ? h('option', { value: JSON.stringify([form.model.provider || '', form.model.model]) }, (form.model.provider || '?') + ' · ' + form.model.model + '（当前已不可用）') : null)), h('div', { className: 'orch-field' }, h('label', null, '角色覆盖思考强度（可选）'), h('input', { className: 'orch-input', placeholder: '留空沿用任务的 high / low 偏好', value: (form.model && form.model.reasoningEffort) || '', onChange: (e) => setModel('reasoningEffort', e.target.value) }))),
           h('div', { className: 'orch-muted', style: { marginBottom: 10, fontSize: 11 } }, '模型覆盖只影响新建或新启动的任务，不能绕过模型目录可用性检查；首选或覆盖模型不可用时按偏好的 fallback 策略处理。'),
-          h('div', { className: 'orch-actions', style: { marginTop: 4 } }, h('button', { className: 'orch-btn primary', disabled: busy || lockedRole, onClick: () => run(() => act('saveRole', { role: { id: form.id, label: form.label, name: form.name || form.label, instructions: form.instructions, preset: form.preset || '', model: form.model, clearModel: !form.model || !form.model.model } })) }, '保存角色卡'), !form.builtin ? h('button', { className: 'orch-btn danger', disabled: busy, onClick: () => { if (window.confirm('删除自定义角色卡？正在被引用时系统会阻止删除。')) run(() => act('deleteRole', { roleId: form.id })) } }, '删除') : null))
+          h('div', { className: 'orch-actions', style: { marginTop: 4 } }, h('button', { className: 'orch-btn primary', disabled: busy || lockedRole, onClick: () => run(() => act('saveRole', { role: { id: form.id, label: form.label, name: form.name || form.label, instructions: form.instructions, preset: form.preset || '', model: form.model, clearModel: !form.model || !form.model.model } })) }, '保存角色卡'), !form.builtin ? h('button', { className: 'orch-btn danger', disabled: busy, onClick: () => { if (window.confirm('删除自定义角色卡？正在被引用时系统会阻止删除。')) run(() => act('deleteRole', { roleId: form.id })) } }, '删除') : null)), h(SpecialtiesPanel, { st, run, busy, roleId }))
       )
     }
     function MemoryTab(props) {
@@ -448,6 +450,141 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-row' }, h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '第 ' + startN + '–' + endN + ' 条' + (loading ? ' · 加载中…' : '') + (error ? ' · ' + error : '')), h('button', { className: 'orch-btn small', disabled: offset <= 0 || loading, onClick: () => setOffset(Math.max(0, offset - LIMIT)) }, '上一页'), h('button', { className: 'orch-btn small', disabled: offset + LIMIT >= (page.total || 0) || loading, onClick: () => setOffset(offset + LIMIT) }, '下一页'))),
         list.length ? list.map((a, i) => h('div', { key: String(a.at) + ':' + i, className: 'orch-inbox-item' }, h('div', { className: 'orch-inbox-head' }, chip(String(a.action || 'event'), 'gray'), h('span', { className: 'orch-muted', style: { fontSize: 10, marginLeft: 'auto' } }, fmt(a.at))), h('div', { className: 'orch-inbox-body' }, String(a.detail || '')))) : h('div', { className: 'orch-empty' }, '暂无审计记录。'))
     }
+    const ACCESS = { full: ['完全访问 · danger-full-access', 'red'], workspace: ['仅工作区内 · workspace-write', 'blue'] }
+    function RoleProposalPanel(props) {
+      const { st, run, busy } = props
+      const all = Array.isArray(st.roleProposals) ? st.roleProposals : []
+      const pending = all.filter((p) => p.status === 'pending')
+      const decided = all.filter((p) => p.status !== 'pending').sort((a, b) => String(b.decidedAt || '').localeCompare(String(a.decidedAt || ''))).slice(0, 3)
+      if (!pending.length && !decided.length) return null
+      const roleLabel = (id) => (st.roles && st.roles[id] && st.roles[id].label) || id
+      const approve = (p) => run(() => act('approveProposal', { proposalId: p.id }))
+      const reject = (p) => { const reason = window.prompt('拒绝理由（可选，会转告总控）：', ''); if (reason === null) return; run(() => act('rejectProposal', { proposalId: p.id, reason })) }
+      return h('div', { className: 'orch-card orch-section', 'data-orch': 'role-proposals' },
+        h('div', { className: 'orch-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
+          h('h3', { className: 'orch-section-title', style: { margin: 0 } }, '待确认的专长提案'),
+          h('div', { className: 'orch-row' }, chip(pending.length + ' 个待确认', pending.length ? 'amber' : 'gray'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '仅用户可批准或拒绝；总控只能提议'))),
+        pending.length ? pending.map((p) => h('div', { key: p.id, 'data-orch-proposal': p.id, style: { borderTop: '1px solid #282d36', padding: '10px 0' } },
+          h('div', { className: 'orch-row' }, h('strong', { style: { fontSize: 13 } }, '〔' + p.label + '〕' + (p.name || '')), chip('角色：' + roleLabel(p.roleRef), 'purple'), chip(p.kind === 'update' ? '修改专长' : '新增专长', 'gray')),
+          h('div', { style: { marginTop: 6 } }, h('div', { className: 'orch-muted', style: { fontSize: 11 } }, '职责 / 范围'), h('pre', { className: 'orch-pre' }, p.instructions || '')),
+          p.reason ? h('div', { style: { marginTop: 6 } }, h('div', { className: 'orch-muted', style: { fontSize: 11 } }, '理由'), h('pre', { className: 'orch-pre' }, p.reason)) : null,
+          h('div', { className: 'orch-muted', style: { fontSize: 10, marginTop: 6 } }, '提出者：' + (p.createdByName || p.createdBy || '—') + ' · ' + fmt(p.createdAt || p.updatedAt)),
+          h('div', { className: 'orch-actions', style: { marginTop: 8 } },
+            h('button', { className: 'orch-btn primary', disabled: busy, onClick: () => approve(p) }, '批准并创建'),
+            h('button', { className: 'orch-btn danger', disabled: busy, onClick: () => reject(p) }, '拒绝')))) : h('div', { className: 'orch-muted' }, '当前没有待确认的专长提案。'),
+        decided.length ? h('details', { style: { marginTop: 10 } }, h('summary', { className: 'orch-muted', style: { cursor: 'pointer', fontSize: 11 } }, '最近处理（' + decided.length + '）'), decided.map((p) => h('div', { key: p.id, className: 'orch-row', style: { marginTop: 6, fontSize: 11 } }, chip(p.status === 'approved' ? '已批准' : '已拒绝', p.status === 'approved' ? 'green' : 'gray'), h('span', null, '〔' + p.label + '〕' + (p.name || '')), p.decisionReason ? h('span', { className: 'orch-muted' }, ' · ' + p.decisionReason) : null))) : null
+      )
+    }
+    function SpecialtiesPanel(props) {
+      const { st, run, busy, roleId } = props
+      const all = Object.values(st.specialties || {}).filter((s) => s.roleRef === roleId).sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0) || String(a.label).localeCompare(String(b.label)))
+      const [form, setForm] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [memKey, setMemKey] = useState('')
+      const [memVal, setMemVal] = useState('')
+      const [err, setErr] = useState('')
+      useEffect(() => { setForm(null); setDetail(null); setErr('') }, [roleId])
+      const openDetail = (sp) => {
+        if (detail && detail.id === sp.id) { setDetail(null); return }
+        setErr('')
+        fetchJson('specialty?id=' + encodeURIComponent(sp.id)).then((data) => setDetail(data.specialty)).catch((e) => setErr(e && e.message || String(e)))
+      }
+      const reloadDetail = (id) => fetchJson('specialty?id=' + encodeURIComponent(id)).then((data) => { setDetail(data.specialty); return data.specialty })
+      const startNew = () => { setErr(''); setDetail(null); setForm({ label: '', name: '', instructions: '' }) }
+      const startEdit = (sp) => {
+        setErr(''); setDetail(null)
+        fetchJson('specialty?id=' + encodeURIComponent(sp.id)).then((data) => setForm({ id: sp.id, label: data.specialty.label, name: data.specialty.name, instructions: data.specialty.instructions })).catch((e) => setErr(e && e.message || String(e)))
+      }
+      const saveForm = () => run(async () => { await act('saveSpecialty', { specialty: { id: form.id, roleRef: roleId, label: form.label.trim(), name: form.name.trim(), instructions: form.instructions.trim() } }); setForm(null) })
+      return h('div', { className: 'orch-card orch-section', 'data-orch': 'specialties' },
+        h('div', { className: 'orch-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
+          h('h3', { className: 'orch-section-title', style: { margin: 0 } }, '角色专长（' + all.length + '）'),
+          h('button', { className: 'orch-btn small primary', disabled: busy, onClick: startNew }, '+ 新建专长')),
+        h('div', { className: 'orch-muted', style: { fontSize: 11, lineHeight: 1.7, marginBottom: 8 } }, '每次修改都会生成新版本，只影响之后的新派发；正在运行或待验收的任务保持原版本快照。总控不能直接创建或修改专长，只能在任务里提出建议，由你在本页批准。'),
+        err ? h('div', { className: 'orch-banner' }, err) : null,
+        all.length ? all.map((sp) => {
+          const taskRefs = Number((sp.usage && sp.usage.tasks) || 0)
+          const seatRefs = Number((sp.usage && sp.usage.sessions) || 0)
+          const activeTasks = Number((sp.usage && sp.usage.activeTasks) || 0)
+          const disableWhy = sp.isDefault ? '默认专长不能停用：它保证旧调用与新派发始终有可用入口。' : ''
+          const deleteWhy = sp.isDefault ? '默认专长不可删除，只能修改或保留。' : taskRefs > 0 ? '仍被 ' + taskRefs + ' 个任务引用，不能删除，可改为停用。' : seatRefs > 0 ? '仍被 ' + seatRefs + ' 个会话席位引用，不能删除，可改为停用。' : ''
+          return h('div', { key: sp.id, 'data-orch-specialty': sp.id, style: { borderTop: '1px solid #282d36', padding: '10px 0' } },
+            h('div', { className: 'orch-row', style: { justifyContent: 'space-between' } },
+              h('div', { className: 'orch-row' }, h('strong', { style: { fontSize: 13 } }, '〔' + sp.label + '〕' + (sp.name || '')), sp.isDefault ? chip('默认', 'blue') : null, chip('v' + sp.version, 'purple'), chip(sp.status === 'active' ? '启用中' : '已停用', sp.status === 'active' ? 'green' : 'gray')),
+              h('div', { className: 'orch-row' },
+                h('button', { className: 'orch-btn small', disabled: busy, onClick: () => startEdit(sp) }, '编辑'),
+                sp.status === 'active'
+                  ? h('button', { className: 'orch-btn small', disabled: busy || sp.isDefault, title: disableWhy || '停用后不再派发新任务，在途任务继续使用旧版本', onClick: () => run(() => act('disableSpecialty', { specialtyId: sp.id })) }, '停用')
+                  : h('button', { className: 'orch-btn small', disabled: busy, title: '重新启用该专长', onClick: () => run(() => act('enableSpecialty', { specialtyId: sp.id })) }, '启用'),
+                h('button', { className: 'orch-btn small danger', disabled: busy || !!deleteWhy, title: deleteWhy || '不被引用时可删除', onClick: () => run(() => act('deleteSpecialty', { specialtyId: sp.id })) }, '删除'))),
+            h('pre', { className: 'orch-pre', style: { marginTop: 8 } }, (sp.instructions || '').slice(0, 300) + ((sp.instructions || '').length > 300 ? '…' : '')),
+            h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 6 } }, '使用中：任务 ' + taskRefs + '（进行中 ' + activeTasks + '）· 会话席位 ' + seatRefs + ' · 共享经验 ' + (sp.memoryCount || 0) + ' 条 · 更新 ' + fmt(sp.updatedAt)),
+            (disableWhy || deleteWhy) ? h('div', { className: 'orch-muted', style: { fontSize: 10, marginTop: 3 } }, [disableWhy, deleteWhy].filter(Boolean).join(' ')) : null,
+            h('div', { className: 'orch-actions', style: { marginTop: 6 } }, h('button', { className: 'orch-btn small', onClick: () => openDetail(sp) }, (detail && detail.id === sp.id ? '收起共享经验' : '共享经验（' + (sp.memoryCount || 0) + '）'))),
+            detail && detail.id === sp.id ? h('div', { style: { marginTop: 8 } },
+              (detail.memory || []).length ? detail.memory.map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(async () => { await act('editMemory', { scope: 'specialty', targetId: sp.id, operation: 'delete', key: e.key }); await reloadDetail(sp.id) }) }, '删除'))) : h('div', { className: 'orch-muted', style: { fontSize: 11 } }, '该专长还没有共享经验记忆。'),
+              h('div', { className: 'orch-grid2', style: { marginTop: 8 } }, h('input', { className: 'orch-input', placeholder: '共享经验键名', value: memKey, onChange: (e) => setMemKey(e.target.value) }), h('input', { className: 'orch-input', placeholder: '值（该专长在所有项目可见）', value: memVal, onChange: (e) => setMemVal(e.target.value) })),
+              h('div', { className: 'orch-actions', style: { marginTop: 6 } }, h('button', { className: 'orch-btn small primary', disabled: busy || !memKey.trim() || !memVal.trim(), onClick: () => run(async () => { await act('editMemory', { scope: 'specialty', targetId: sp.id, operation: 'set', key: memKey.trim(), value: memVal.trim() }); setMemKey(''); setMemVal(''); await reloadDetail(sp.id) }) }, '写入专长共享记忆')),
+              h('details', { style: { marginTop: 8 } }, h('summary', { className: 'orch-muted', style: { fontSize: 11, cursor: 'pointer' } }, '版本历史（' + ((detail.versionHistory || []).length || 1) + '）'), (detail.versionHistory || []).map((v) => h('div', { key: v.version, className: 'orch-muted', style: { fontSize: 11, marginTop: 4 } }, 'v' + v.version + ' · ' + (v.label || '') + ' · ' + (v.by || '—') + ' · ' + fmt(v.at))))) : null
+          )
+        }) : h('div', { className: 'orch-muted' }, '这个角色还没有专长。'),
+        form ? h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: '1px solid #282d36' } },
+          h('h4', null, form.id ? '编辑专长（保存后版本 +1）' : '新建专长'),
+          h('div', { className: 'orch-grid2' },
+            h('div', { className: 'orch-field' }, h('label', null, '专长名称（也用作成员会话名称）'), h('input', { className: 'orch-input', value: form.label, maxLength: 24, onChange: (e) => setForm(Object.assign({}, form, { label: e.target.value })) })),
+            h('div', { className: 'orch-field' }, h('label', null, '成员显示名（可选）'), h('input', { className: 'orch-input', value: form.name, maxLength: 80, onChange: (e) => setForm(Object.assign({}, form, { name: e.target.value })) }))),
+          h('div', { className: 'orch-field' }, h('label', null, '职责 / 范围 / 汇报要求'), h('textarea', { className: 'orch-input', style: { minHeight: 110 }, value: form.instructions, onChange: (e) => setForm(Object.assign({}, form, { instructions: e.target.value })) })),
+          h('div', { className: 'orch-actions', style: { marginTop: 4 } },
+            h('button', { className: 'orch-btn primary', disabled: busy || !form.label.trim() || !form.instructions.trim(), onClick: saveForm }, form.id ? '保存（生成新版本）' : '创建专长'),
+            h('button', { className: 'orch-btn', disabled: busy, onClick: () => setForm(null) }, '取消'))) : null
+      )
+    }
+    function ProjectsPanel(props) {
+      const { st, run, busy } = props
+      const projects = Object.values(st.projects || {})
+      const [editId, setEditId] = useState('')
+      const [detail, setDetail] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [loadErr, setLoadErr] = useState('')
+      const [memKey, setMemKey] = useState('')
+      const [memVal, setMemVal] = useState('')
+      const open = (id) => {
+        if (editId === id) { setEditId(''); setDetail(null); setDraft(null); return }
+        setEditId(id); setLoadErr(''); setDetail(null); setDraft(null)
+        fetchJson('project?id=' + encodeURIComponent(id)).then((data) => {
+          const p = data.project
+          setDetail(p)
+          setDraft({ title: p.title || '', brief: p.brief || '', acceptance: p.acceptance || '', accessMode: p.accessMode || 'full', members: (p.members || []).map((m) => (typeof m === 'string' ? m : (m.sessionId || m.id || ''))).join('\n') })
+        }).catch((e) => setLoadErr(e && e.message || String(e)))
+      }
+      const reload = (id) => fetchJson('project?id=' + encodeURIComponent(id)).then((data) => { setDetail(data.project); return data.project })
+      if (!projects.length) return null
+      return h('div', { className: 'orch-card orch-section', 'data-orch': 'projects' },
+        h('h3', { className: 'orch-section-title' }, '项目（' + projects.length + '）'),
+        h('div', { className: 'orch-muted', style: { fontSize: 11, lineHeight: 1.7, marginBottom: 10 } }, '访问模式只影响之后新派发的成员会话：完全访问使用 DSH 的 danger-full-access，仅工作区内使用 workspace-write；已派发的任务保持原样。完全访问不是 OS 沙箱。'),
+        projects.map((p) => { const am = ACCESS[p.accessMode] || ACCESS.full; return h('div', { key: p.id, 'data-orch-project': p.id, style: { borderTop: '1px solid #282d36', padding: '10px 0' } },
+          h('div', { className: 'orch-row', style: { justifyContent: 'space-between' } },
+            h('div', { className: 'orch-row' }, h('strong', { style: { fontSize: 13 } }, p.title), chip(am[0], am[1]), chip(p.status || 'unknown', 'gray'), (p.members || []).length ? chip('成员 ' + p.members.length, 'purple') : null),
+            h('button', { className: 'orch-btn small', disabled: busy, onClick: () => open(p.id) }, editId === p.id ? '收起' : '修改项目')),
+          h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 5, whiteSpace: 'pre-wrap' } }, (p.brief || '').slice(0, 200) + ((p.brief || '').length > 200 ? '…' : '')),
+          editId === p.id ? h('div', { style: { marginTop: 10 } },
+            loadErr ? h('div', { className: 'orch-banner' }, loadErr) : null,
+            !draft ? h('div', { className: 'orch-muted' }, '正在读取项目详情…') : h(React.Fragment, null,
+              h('div', { className: 'orch-field' }, h('label', null, '标题'), h('input', { className: 'orch-input', value: draft.title, maxLength: 120, onChange: (e) => setDraft(Object.assign({}, draft, { title: e.target.value })) })),
+              h('div', { className: 'orch-field' }, h('label', null, '目标'), h('textarea', { className: 'orch-input', value: draft.brief, onChange: (e) => setDraft(Object.assign({}, draft, { brief: e.target.value })) })),
+              h('div', { className: 'orch-field' }, h('label', null, '验收标准'), h('textarea', { className: 'orch-input', value: draft.acceptance, onChange: (e) => setDraft(Object.assign({}, draft, { acceptance: e.target.value })) })),
+              h('div', { className: 'orch-grid2' },
+                h('div', { className: 'orch-field' }, h('label', null, '成员会话 ID（每行一个）'), h('textarea', { className: 'orch-input', style: { minHeight: 60 }, value: draft.members, onChange: (e) => setDraft(Object.assign({}, draft, { members: e.target.value })) })),
+                h('div', { className: 'orch-field' }, h('label', null, '访问模式（仅影响之后派发）'), h('select', { className: 'orch-input', value: draft.accessMode, onChange: (e) => setDraft(Object.assign({}, draft, { accessMode: e.target.value })) }, h('option', { value: 'full' }, '完全访问 · danger-full-access（不是 OS 沙箱）'), h('option', { value: 'workspace' }, '仅工作区内 · workspace-write')))),
+              h('div', { className: 'orch-actions', style: { marginTop: 2 } }, h('button', { className: 'orch-btn primary', disabled: busy, onClick: () => run(async () => { await act('updateProject', { projectId: p.id, project: { title: draft.title.trim(), brief: draft.brief.trim(), acceptance: draft.acceptance.trim(), accessMode: draft.accessMode, members: draft.members.split(/\n+/).map((x) => x.trim()).filter(Boolean) } }); setEditId('') }) }, '保存项目修改')),
+              h('h4', null, '项目记忆（' + ((detail && detail.memory) || []).length + '）'),
+              ((detail && detail.memory) || []).length ? (detail.memory || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: p.id, operation: 'delete', key: e.key }); await reload(p.id) }) }, '删除'))) : h('div', { className: 'orch-muted', style: { fontSize: 11 } }, '这个项目还没有项目记忆。'),
+              h('div', { className: 'orch-grid2', style: { marginTop: 8 } }, h('input', { className: 'orch-input', placeholder: '记忆键名', value: memKey, onChange: (e) => setMemKey(e.target.value) }), h('input', { className: 'orch-input', placeholder: '值（仅本项目可见）', value: memVal, onChange: (e) => setMemVal(e.target.value) })),
+              h('div', { className: 'orch-muted', style: { fontSize: 11, marginTop: 5 } }, '项目记忆只供本项目负责会话/成员读取，不会自动出现在其他项目或角色共享记忆里；跨项目晋升需用户确认。'),
+              h('div', { className: 'orch-actions', style: { marginTop: 8 } }, h('button', { className: 'orch-btn small primary', disabled: busy || !memKey.trim() || !memVal.trim(), onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: p.id, operation: 'set', key: memKey.trim(), value: memVal.trim() }); setMemKey(''); setMemVal(''); await reload(p.id) }) }, '写入项目记忆')))) : null)
+        }))
+    }
+
     function Page() {
       const [snap, setSnap] = useState(snapshot)
       const [tab, setTab] = useState('overview')
@@ -468,7 +605,7 @@ window.__ModuleLoader__.load({
       const total = st.taskTotal !== undefined ? st.taskTotal : Object.keys(st.tasks || {}).length
       const unread = st.unread !== undefined ? st.unread : (st.inbox || []).filter((m) => !m.readAt).length
       const active = st.runtime && st.runtime.main
-      const tabs = [['overview', '总览'], ['tasks', '任务 ' + total], ['profiles', '通用档案与偏好'], ['roles', '角色模板'], ['memory', '记忆与状态（高级）'], ['inbox', '通知' + (unread ? ' · ' + unread : '')], ['audit', '审计'], ['settings', '设置']]
+      const tabs = [['overview', '总览'], ['tasks', '任务 ' + total], ['profiles', '通用档案与偏好'], ['roles', '角色与专长'], ['memory', '记忆与状态（高级）'], ['inbox', '通知' + (unread ? ' · ' + unread : '')], ['audit', '审计'], ['settings', '设置']]
       const selectTask = (id) => { setTaskQuery((q) => ({ nonce: q.nonce + 1, projectId: '', taskId: id || '' })); setTab('tasks') }
       const selectProjectTasks = (projectId, taskId) => { setTaskQuery((q) => ({ nonce: q.nonce + 1, projectId: projectId || '', taskId: taskId || '' })); setTab('tasks') }
       const openSession = (sessionId) => {
@@ -486,10 +623,11 @@ window.__ModuleLoader__.load({
         h(Banner, { snap }), busy ? h('div', { className: 'orch-muted', style: { marginBottom: 8, fontSize: 11 } }, '正在提交…') : null,
         !onboarded ? h(PreferencesForm, { st, run, busy }) : !st.mainWorkspaceId ? h(EmptySetup, { st, busy, run }) : h(React.Fragment, null,
           h('div', { className: 'orch-card orch-hero' }, h('div', { className: 'orch-hero-top' }, h('div', null, h('div', { className: 'orch-kicker' }, 'PRIMARY WORKSPACE'), h('h2', { className: 'orch-hero-name' }, active ? active.title : (st.workspaces[st.mainWorkspaceId] || {}).name || st.mainWorkspaceId), h('div', { className: 'orch-path' }, active ? active.path : '')), h('div', { className: 'orch-row' }, chip('★ 唯一主工作区', 'blue'), chip('新建会话 → 总控', 'purple'), chip('仅协调工具', 'gray')))),
+          h(RoleProposalPanel, { st, run, busy }),
           h(LeadWaitPanel, { st, selectProjectTasks, openSession }),
           h('div', { className: 'orch-stats' }, [['执行中', count('running'), '#9bc0ff'], ['排队', count('queued'), '#aeb8c9'], ['待确认', count('blocked') + count('interrupted'), '#f3c879'], ['已完成', count('completed'), '#81dcad'], ['未读通知', unread, '#c5b3ff']].map((s) => h('div', { key: s[0], className: 'orch-stat' }, h('div', { className: 'orch-stat-n', style: { color: s[2] } }, s[1]), h('div', { className: 'orch-stat-l' }, s[0])))),
           h('div', { className: 'orch-tabs' }, tabs.map((t) => h('button', { key: t[0], className: 'orch-tab ' + (tab === t[0] ? 'active' : ''), onClick: () => setTab(t[0]) }, t[1]))),
-          tab === 'overview' ? h(Overview, { st, selectTask, setTab }) : null,
+          tab === 'overview' ? h(Overview, { st, selectTask, setTab, run, busy }) : null,
           tab === 'tasks' ? h(TasksTab, { st, run, busy, taskQuery }) : null,
           tab === 'profiles' ? h(ProfilesTab, { st, run, busy }) : null,
           tab === 'roles' ? h(RolesTab, { st, run, busy }) : null,
@@ -533,7 +671,7 @@ window.__ModuleLoader__.load({
       el.textContent = buildBadgeCss(mainId, legacySessions, leadWait)
     }
     if (typeof globalThis !== 'undefined' && globalThis.__ORCH_CLIENT_TEST__) {
-      globalThis.__ORCH_CLIENT_TEST__ = { mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS }
+      globalThis.__ORCH_CLIENT_TEST__ = { mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS }
     }
     return {
       inject: ['slots', 'contextMenus', 'uiWorkspace'],

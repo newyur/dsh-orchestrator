@@ -34,10 +34,20 @@ class World {
     this.archived = new Set()
     this.llm = { listProviders: () => [{ id: 'mock', name: 'Mock' }], listModels: async (id) => id === 'mock' ? [{ id: 'm1', name: 'M1' }, { id: 'm2', name: 'M2' }] : [], isModelInCatalog: async (provider, model) => provider === 'mock' && ['m1', 'm2'].includes(model) }
     this.agentPresets = { list: () => [{ id: 'standard', name: 'Standard' }, { id: 'ptc', name: 'PTC' }], defaultId: 'ptc', select: async (agent, id) => { agent.session.header.agentPreset = id; return true } }
+    this.permissionPresets = (() => {
+      const catalog = { options: [{ value: 'default', name: 'Standard' }, { value: 'full', name: 'Full access' }, { value: 'workspace', name: 'Workspace only' }], defaultOptions: [{ value: 'default', name: 'Standard' }], defaultPreset: 'default' }
+      return {
+        catalog: () => catalog,
+        resolve: (name) => { if (!catalog.options.some((o) => o.value === name)) throw new Error('unknown preset ' + name); return { name } },
+        set: (session, name) => { if (!session) throw new Error('no live session'); session.permission = name },
+        current: (session) => (session && session.permission) || catalog.defaultPreset,
+      }
+    })()
     const world = this
     this.services = {
       llm: this.llm,
       agentPresets: this.agentPresets,
+      permissionPresets: this.permissionPresets,
       agents: { get: (id) => world.agents.get(id), list: () => Array.from(world.agents.values()), create: (opts) => world.createAgent(opts), resume: (opts) => world.resumeAgent(opts) },
       tools: { register: (t) => { world.registeredTools.set(t.name, t); return () => { if (world.registeredTools.get(t.name) === t) world.registeredTools.delete(t.name) } } },
       webServer: { register: (r) => { world.routes.set(r.path, r.handler); return () => { if (world.routes.get(r.path) === r.handler) world.routes.delete(r.path) } } },
@@ -198,7 +208,7 @@ async function test1(){
   const w2=new World(); w2.createWorkspace(path.join(base,'t1mig-main'),'迁移主区'); w2.load(migDir)
   await until(()=>w2.registeredTools.has('orch_inspect'),'migration world loaded')
   ok(fs.readdirSync(migDir).some(n=>/^state\.json\.v4\.backup-.*\.json$/.test(n)),'pre-migration backup written')
-  equal(readState(migDir).version,5,'state upgraded to version 5')
+  equal(readState(migDir).version,6,'state upgraded to version 6')
   w2.unload()
   console.log('test1 storage safety ok ('+passed+' assertions)')
 }
@@ -574,7 +584,7 @@ async function test6(){
   // self-review is impossible: same seat rejected
   await rejectS(()=>world.tool('orch_dispatch',coord.id,{projectId:p2.id,title:'自审',brief:'x',roleRef:'developer',reviewOf:h.taskId,sessionId:h.sessionId}),/自审|原执行|独立/)
   // independent reviewer role gets its own workspace, so it cannot overwrite the sealed artifact
-  await world.tool('orch_role',coord.id,{action:'save',role:{id:'reviewer',label:'审查',name:'独立审查员',instructions:'独立核对产物并给出结论'}})
+  await world.action('saveRole',{role:{id:'reviewer',label:'审查',name:'独立审查员',instructions:'独立核对产物并给出结论'}})
   const rv=await queueTask(world,coord,p2.id,'独立审查',{reviewOf:h.taskId,roleRef:'reviewer'})
   ok(rv.sessionId!==h.sessionId,'reviewer is a different seat')
   await ackAssigned(world,rv.worker,rv.taskId)
