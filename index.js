@@ -27,7 +27,7 @@ function text(v, max = 200000) {
 function optionalText(v, max = 200000) { return v === undefined || v === null || v === '' ? '' : text(v, max) }
 function plainSlug(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) }
 function sectionText(value) { return Array.isArray(value) ? value.map((b) => typeof b === 'string' ? b : (b && typeof b.text === 'string' ? b.text : '')).join('\n') : '' }
-const STATE_VERSION = 4
+const STATE_VERSION = 5
 function leadCard() { return { label: '项目负责', name: '项目负责人', instructions: '你是主工作区中负责一个项目的会话。可以有多个平级项目负责人，各管各的项目，各自会话记忆、状态、角色卡相互隔离。用户只与你对接；向执行成员派活、给清验收标准、核对摘要后再验收。你只做沟通、拆解、分派、验收与汇总，不亲自执行；不轮换或接管其他项目负责人的会话。私有过程留原会话，只把共同规范和用户明确确认的长期偏好写入主工作区共享档案。', source: 'builtin-entity' } }
 function defaultRoles() {
   return {
@@ -43,7 +43,7 @@ function defaultModelPreference() {
   return null
 }
 function freshState() {
-  return { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], entities: entityBase.freshEntities() }
+  return { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, entities: entityBase.freshEntities() }
 }
 function normalize(raw) {
   const s = Object.assign(freshState(), raw || {})
@@ -58,6 +58,8 @@ function normalize(raw) {
   s.memoryCandidates = Array.isArray(s.memoryCandidates) ? s.memoryCandidates : []
   s.promotions = Array.isArray(s.promotions) ? s.promotions : []
   s.memoryHistory = Array.isArray(s.memoryHistory) ? s.memoryHistory : []
+  s.rr = Object.assign({ lastProjectId: null }, s.rr || {})
+  s.leadWait = s.leadWait && typeof s.leadWait === 'object' ? s.leadWait : null
   const pref = s.preferences && typeof s.preferences === 'object' ? s.preferences : {}
   s.preferences = { model: pref.model && pref.model.provider && pref.model.model ? pref.model : null, presets: Object.assign({ coordinator: '', worker: '' }, pref.presets || {}), onboarding: Object.assign({ version: 1, completed: false, completedAt: null }, pref.onboarding || {}) }
   // 从未完成向导的旧自动状态不能充当用户选择。
@@ -72,7 +74,7 @@ function normalize(raw) {
     // v0.3 没有持久回执与依赖；旧待验收记录已经完成提交阶段。保留旧任务原数据。
     for (const t of Object.values(s.tasks)) { if (t && t.status === 'submitted' && !t.sealedAt) t.sealedAt = t.submittedAt || t.updatedAt || t.createdAt || now(); if (t && Array.isArray(t.dependsOn)) { t.waitingFor = Array.isArray(t.waitingFor) ? t.waitingFor : []; t.dependsOn = [] } }
   }
-  if ((raw && raw.version || 1) < STATE_VERSION) {
+  if ((raw && raw.version || 1) < 4) {
     // v1 按任务创建的子工作区/会话升级为每个职责唯一的持久角色工作区与席位。
     // 保留任务、消息、记忆和磁盘，不删除任何旧数据；同职责的额外旧工作区只作为历史。
     const migratedRoles = new Set()
@@ -113,6 +115,10 @@ export function apply(ctx, config = {}) {
   const resuming = new Map()
   const receiptChecks = new Map()
   let options = { providers: [], models: [], presets: [], defaultPreset: null, loadedAt: null, error: null }
+  let writeBlocked = false
+  let fatalError = null
+  let lastGoodText = null
+  const backupFile = stateFile + '.bak'
   let optionsPromise = null
   const warn = (...a) => { try { console.warn(LOG, ...a) } catch { /* unavailable */ } }
   const info = (...a) => { try { console.info(LOG, ...a) } catch { /* unavailable */ } }
@@ -229,11 +235,59 @@ export function apply(ctx, config = {}) {
     await applyCoordinatorModel(agent, rec)
   }
 
-  try {
-    fs.mkdirSync(dataDir, { recursive: true })
-    if (fs.existsSync(stateFile)) state = normalize(JSON.parse(fs.readFileSync(stateFile, 'utf8')))
-    else fs.writeFileSync(stateFile, JSON.stringify(state, null, 2), 'utf8')
-  } catch (e) { warn('load failed', e && e.message || String(e)); state = freshState() }
+  // v0.5: a corrupt state file must never be silently replaced by an empty state.
+  // Preserve the scene, restore the last known-good backup, or stop writing and report fatal.
+  function stateStamp() { return new Date().toISOString().replace(/[:.]/g, '-') }
+  function preserveCorruptFile(file) {
+    const target = file + '.corrupt-' + stateStamp()
+    try { fs.copyFileSync(file, target); return target } catch (e) { warn('preserve corrupt state failed', e && e.message || String(e)); return null }
+  }
+  function loadPersistedState() {
+    try { fs.mkdirSync(dataDir, { recursive: true }) } catch (e) { writeBlocked = true; fatalError = '无法创建编排数据目录 ' + dataDir + '：' + (e && e.message || String(e)) + '；已停止写入。'; state = freshState(); warn(fatalError); return }
+    const backups = [backupFile, stateFile + '.bak.prev']
+    const tryBackup = () => {
+      for (const file of backups) {
+        try {
+          if (!fs.existsSync(file)) continue
+          const raw = fs.readFileSync(file, 'utf8')
+          const parsed = JSON.parse(raw)
+          state = normalize(parsed); lastGoodText = raw; writeBlocked = false; fatalError = null
+          audit('state-restored-from-backup', file)
+          save()
+          return true
+        } catch (e) { const kept = preserveCorruptFile(file); warn('backup state invalid', file, String(kept || ''), e && e.message || String(e)) }
+      }
+      return false
+    }
+    if (!fs.existsSync(stateFile)) {
+      if (fs.existsSync(backupFile) && tryBackup()) { warn('state.json missing; restored from backup'); return }
+      state = freshState(); lastGoodText = JSON.stringify(state, null, 2)
+      try { fs.writeFileSync(stateFile, lastGoodText, 'utf8') } catch (e) { writeBlocked = true; fatalError = '无法写入编排状态文件：' + (e && e.message || String(e)) + '；已停止写入。'; warn(fatalError) }
+      return
+    }
+    let raw
+    try { raw = fs.readFileSync(stateFile, 'utf8') } catch (e) { writeBlocked = true; fatalError = '无法读取编排状态文件 ' + stateFile + '：' + (e && e.message || String(e)) + '；已停止写入，请检查文件权限或恢复文件。'; state = freshState(); warn(fatalError); return }
+    try {
+      const parsed = JSON.parse(raw)
+      const storedVersion = Number(parsed && parsed.version) || 0
+      if (storedVersion && storedVersion < STATE_VERSION) {
+        try { fs.copyFileSync(stateFile, stateFile + '.v' + storedVersion + '.backup-' + stateStamp() + '.json') } catch (e) { warn('migration backup failed', e && e.message || String(e)) }
+      }
+      state = normalize(parsed); lastGoodText = raw; writeBlocked = false; fatalError = null
+      if (storedVersion !== STATE_VERSION) save()
+      return
+    } catch (e) {
+      const kept = preserveCorruptFile(stateFile)
+      warn('state.json is corrupt; original preserved at ' + String(kept || stateFile) + ': ' + (e && e.message || String(e)))
+      if (tryBackup()) { warn('restored from last good backup'); return }
+      writeBlocked = true
+      fatalError = '编排状态文件损坏（' + (e && e.message || String(e)) + '），且没有可用的完好备份。已保留损坏现场于 ' + String(kept || stateFile) + '，并停止写入以保护数据；请修复或恢复 state.json 后重启 DSH。'
+      state = freshState(); warn(fatalError)
+    }
+  }
+  loadPersistedState()
+  // v0.5: any task left running (or submitting) by a previous host stop becomes interrupted now.
+  if (!writeBlocked) interruptInFlight('host-restart')
 
   function ensureEntityWorkspaceRec(wsRec) {
     if (!wsRec) return undefined
@@ -292,29 +346,32 @@ export function apply(ctx, config = {}) {
     for (const ws of Object.values(state.workspaces)) { const p = state.entities.workspaces[ws.id]; if (p) { ws.memory = clone(p.memory); ws.stateEntries = clone(p.stateEntries) } }
     for (const rec of Object.values(state.sessions)) { const p = state.entities.sessions[rec.id]; if (p) { rec.memory = clone(p.memory); rec.stateEntries = clone(p.stateEntries) } }
   }
+  // v0.5: atomic write with fsync + rotation of the previous good copy to state.json.bak.
+  function atomicWriteFile(file, content) {
+    const temp = file + '.' + process.pid + '.' + randomBytes(3).toString('hex') + '.tmp'
+    const fd = fs.openSync(temp, 'w')
+    try { fs.writeSync(fd, content); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+    fs.renameSync(temp, file)
+  }
   function save() {
-    if (stopped && runtime.size === 0) { /* disposal may still flush */ }
+    if (writeBlocked) return false
     try {
       mirrorEntities()
       fs.mkdirSync(dataDir, { recursive: true })
-      const temp = stateFile + '.' + process.pid + '.tmp'
-      fs.writeFileSync(temp, JSON.stringify(state, null, 2), 'utf8')
-      fs.renameSync(temp, stateFile)
-    } catch (e) { warn('save failed', e && e.message || String(e)) }
+      const serialized = JSON.stringify(state, null, 2)
+      // Keep the previous good copy as the backup; a crash at any point leaves one intact file.
+      if (lastGoodText !== null) { try { atomicWriteFile(backupFile, lastGoodText) } catch (e) { warn('backup rotate failed', e && e.message || String(e)) } }
+      atomicWriteFile(stateFile, serialized)
+      lastGoodText = serialized
+      return true
+    } catch (e) { warn('save failed', e && e.message || String(e)); return false }
   }
-  if (state.inbox.length > 2000) state.inbox = state.inbox.slice(-2000)
-  // A process may stop while workers are mid-task. Their old in-memory watcher is gone,
-  // so put those tasks back in the durable queue and dispatch them again on startup.
-  {
-    const recovered = []
-    for (const task of Object.values(state.tasks)) {
-      if (task.status === 'running') { task.status = 'queued'; task.updatedAt = now(); task.error = undefined; task.baselineSeq = undefined; recovered.push(task.id) }
-    }
-    if (recovered.length) { audit('recover-running-tasks', recovered.join(', ')); save() }
-  }
+  // v0.5: inbox and audit are append-only; they are paged on read instead of truncated.
+  // Tasks (including running/submitting ones) are NOT restarted after a host stop or reload.
+  // Running tasks become interrupted and wait for an explicit lead decision (interruptInFlight below).
   function audit(action, detail) {
     state.audit.push({ at: now(), action, detail: detail || '' })
-    if (state.audit.length > 300) state.audit = state.audit.slice(-300)
+    /* v0.5: audit is append-only and never truncated automatically */
   }
   function registry() { return ctx.get('workspaceRegistry') }
   function getWorkspace(id) { try { return registry().get(id) } catch { return undefined } }
@@ -463,6 +520,7 @@ export function apply(ctx, config = {}) {
     const rec = { id, workspaceId: nativeWs.id, parentWorkspaceId: null, parentSessionId: null, kind: 'coordinator', roleRef: 'dispatcher', roleLabel: '总控', name, locked: false, agentPreset: preset || 'standard', memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[id] = rec
     ensureEntitySessionRec(rec, nativeWs.id)
+    claimOrphanProjects(id)
     save()
     configureAgent(agent, rec)
     void prepareCoordinator(agent, rec)
@@ -470,8 +528,50 @@ export function apply(ctx, config = {}) {
     audit('coordinator-adopted', id + ' ' + name)
     info('coordinator adopted', id, nativeWs.id)
   }
-  function clearMain(reason) {
+  // v0.5: an unfinished task or project must never be silently orphaned by switching/clearing the main workspace.
+  const UNFINISHED_TASK = ['waiting', 'queued', 'running', 'blocked', 'needs_report', 'submitted', 'interrupted']
+  const TERMINAL_PROJECT = ['done', 'cancelled']
+  function setOfUnfinished() {
+    const tasks = Object.values(state.tasks).filter((t) => UNFINISHED_TASK.includes(t.status))
+    const projects = Object.values(state.projects).filter((p) => !TERMINAL_PROJECT.includes(p.status)).map((p) => ({ projectId: p.id, title: p.title, status: p.status, ownerSessionId: p.ownerSessionId || null, openTasks: tasks.filter((t) => t.projectId === p.id).length }))
+    return { tasks, projects }
+  }
+  function blockingMessage(snap, action) {
+    const names = snap.projects.map((p) => '「' + p.title + '」(' + p.status + '，' + p.openTasks + ' 个未结束任务)').join('；') || snap.tasks.map((t) => '「' + t.title + '」(' + t.status + ')').join('；')
+    return '仍存在未结束任务或未完成项目，已拒绝' + action + '：' + names + '。请先收尾（验收/取消任务并完成或取消项目），或通过主工作区“确认交接”（handoverMain confirm）停止在途任务并转移未完成项目。'
+  }
+  function claimOrphanProjects(caller) {
+    if (!caller || !state.mainWorkspaceId) return 0
+    let n = 0
+    for (const p of Object.values(state.projects)) {
+      if (TERMINAL_PROJECT.includes(p.status)) continue
+      if (p.ownerSessionId != null) continue
+      if (p.mainWorkspaceId !== state.mainWorkspaceId) continue
+      p.ownerSessionId = caller; p.updatedAt = now(); n++
+    }
+    if (n) { audit('projects-claimed', caller + ' claimed ' + n); save() }
+    return n
+  }
+  function clearMain(reason, opts = {}) {
     const old = state.mainWorkspaceId
+    if (reason === 'user') {
+      const snap = setOfUnfinished()
+      if ((snap.tasks.length || snap.projects.length) && opts.confirm !== true) throw new Error(blockingMessage(snap, '取消主工作区'))
+      if (opts.confirm === true) {
+        for (const t of snap.tasks) {
+          clearSubmission(t); t.status = 'cancelled'; t.updatedAt = now(); t.result = '用户确认取消主工作区时停止'; t.lostBlocked = undefined; t.queueReason = undefined
+          const live = ctx.agents.get(t.sessionId)
+          if (live && live.status === 'running') { try { live.cancel({ kind: 'parent' }) } catch { /* ignore */ } }
+          audit('task-cancelled-clear-main', t.id)
+        }
+        for (const p of Object.values(state.projects)) {
+          if (TERMINAL_PROJECT.includes(p.status)) continue
+          p.ownerSessionId = null; p.status = 'paused'; p.detachedAt = now(); p.updatedAt = now()
+          audit('project-paused-clear-main', p.id)
+        }
+        save()
+      }
+    }
     for (const rec of Object.values(state.sessions)) {
       if (rec.kind === 'coordinator') { rec.kind = 'retired'; rec.updatedAt = now(); releaseScoped(rec.id) }
     }
@@ -531,6 +631,7 @@ export function apply(ctx, config = {}) {
     state.sessions[id] = rec
     state.legacySessionIds = state.legacySessionIds.filter((sid) => sid !== id)
     ensureEntitySessionRec(rec, native.id)
+    claimOrphanProjects(id)
     save()
     audit('legacy-promoted', id + ' ' + name)
     if (agent) {
@@ -541,11 +642,15 @@ export function apply(ctx, config = {}) {
     info('legacy session promoted to coordinator', id, native.id)
     return rec
   }
-  async function setMain(id) {
+  async function setMain(id, opts = {}) {
     const native = getWorkspace(id)
     if (!native) throw new Error('找不到这个工作区')
     if (!state.preferences.onboarding.completed) throw new Error('请先完成首次模型与 DSH 预设偏好设置，再设置主工作区')
     if (state.mainWorkspaceId === id) return getPublicState()
+    if (state.mainWorkspaceId && !opts.handover) {
+      const snap = setOfUnfinished()
+      if (snap.tasks.length || snap.projects.length) throw new Error(blockingMessage(snap, '切换主工作区'))
+    }
     const members = Array.from(new Set(native.sessionIds || []))
     const existingConversations = []
     const blankDrafts = []
@@ -565,13 +670,122 @@ export function apply(ctx, config = {}) {
     save()
     return getPublicState()
   }
+  async function handoverMain(id, confirm, opts = {}) {
+    const native = getWorkspace(id)
+    if (!native) throw new Error('找不到这个工作区')
+    if (!state.preferences.onboarding.completed) throw new Error('请先完成首次模型与 DSH 预设偏好设置，再设置主工作区')
+    if (state.mainWorkspaceId === id) return getPublicState()
+    const snap = setOfUnfinished()
+    const plan = { from: state.mainWorkspaceId || null, to: id, requiresConfirm: snap.tasks.length > 0 || snap.projects.length > 0, inflightTasks: snap.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, projectId: t.projectId })), projects: snap.projects }
+    if (confirm !== true) { const pub = getPublicState(); pub.data.handover = plan; return pub }
+    const oldMain = state.mainWorkspaceId
+    for (const t of snap.tasks) {
+      clearSubmission(t); t.status = 'cancelled'; t.updatedAt = now(); t.result = '主工作区移交时停止'; t.lostBlocked = undefined; t.queueReason = undefined
+      audit('task-cancelled-handover', t.id)
+      const live = ctx.agents.get(t.sessionId)
+      if (live && live.status === 'running') { try { live.cancel({ kind: 'parent' }) } catch { /* ignore */ } }
+      dependencyBlocked(t, '主工作区移交，前置任务已停止。')
+    }
+    const newCoordinator = opts.toSessionId ? state.sessions[opts.toSessionId] : null
+    for (const p of Object.values(state.projects)) {
+      if (TERMINAL_PROJECT.includes(p.status)) continue
+      p.transferredFrom = p.ownerSessionId || null; p.transferredAt = now(); p.mainWorkspaceId = id; p.status = 'paused'
+      p.ownerSessionId = newCoordinator ? newCoordinator.id : null
+      p.updatedAt = now()
+      audit('project-transferred', p.id + ' from ' + String(p.transferredFrom) + ' to ' + String(p.ownerSessionId) + ' (paused)')
+    }
+    await setMain(id, { handover: true })
+    audit('main-handover', String(oldMain || '') + ' → ' + id + '; stopped=' + snap.tasks.length + '; transferred=' + snap.projects.length)
+    save()
+    const pub = getPublicState(); pub.data.handover = Object.assign({ done: true }, plan); return pub
+  }
+  async function restoreSession(sessionId) {
+    const rec = state.sessions[sessionId]
+    if (!rec) throw new Error('会话不在编排台账中')
+    if (!rec.lost) throw new Error('该会话当前没有失联，无需恢复')
+    if (rec.kind === 'retired' || rec.kind === 'legacy') throw new Error('已退役/未纳管的会话不能恢复为原岗位；请重新纳管或新建')
+    const ws = getWorkspace(rec.workspaceId)
+    if (!ws) throw new Error('原生工作区仍不存在：请先恢复或重建该工作区，再恢复此岗位')
+    if (archivedSessionIds().includes(rec.id)) throw new Error('原生会话仍处于归档状态：请先在 DSH 中取消归档/恢复该会话，再恢复此岗位')
+    if (Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && !ws.sessionIds.includes(rec.id) && !ctx.agents.get(rec.id)) throw new Error('原生会话尚未回到原工作区：请先恢复该会话，再恢复此岗位')
+    rec.lost = false; rec.restoredAt = now(); rec.lostAt = undefined; rec.lostReason = undefined; rec.updatedAt = now()
+    for (const t of Object.values(state.tasks)) {
+      if ((t.sessionId === rec.id || t.parentSessionId === rec.id) && t.lostBlocked) { t.lostBlocked = undefined; t.queueReason = undefined; t.updatedAt = now() }
+    }
+    save(); audit('session-restored', rec.id + ' ' + rec.name)
+    const ag = await ensureLive(rec.id)
+    if (ag) configureAgent(ag, rec)
+    void kickScheduler(); void deliverPending()
+  }
+  function retireSession(sessionId) {
+    const rec = state.sessions[sessionId]
+    if (!rec) throw new Error('会话不在编排台账中')
+    if (rec.kind === 'retired' || rec.kind === 'legacy') throw new Error('该会话已退役或未纳管')
+    for (const t of Object.values(state.tasks)) {
+      if (t.sessionId === rec.id && !['completed', 'cancelled', 'failed'].includes(t.status)) {
+        clearSubmission(t); t.status = 'cancelled'; t.updatedAt = now(); t.result = '成员会话已由用户确认退役'; dependencyBlocked(t, '上游会话已退役。')
+      }
+      if (t.parentSessionId === rec.id && ['queued', 'waiting'].includes(t.status)) { t.lostBlocked = true; t.queueReason = '负责会话已退役，相关任务停派'; t.updatedAt = now() }
+    }
+    rec.kind = 'retired'; rec.lost = false; rec.retiredAt = now(); rec.updatedAt = now(); releaseScoped(rec.id)
+    audit('session-retired', rec.id + ' ' + rec.name)
+    save()
+  }
+  function archivedSessionIds() {
+    try { const r = registry(); const a = r && r.archivedSessionIds; return Array.isArray(a) ? a.map(String) : [] } catch { return [] }
+  }
+  // v0.5: native lifecycle reconciliation. A managed session/workspace archived or removed natively is
+  // marked lost at once and its posts/tasks are isolated (no auto wake/resume/reuse). A native rename is
+  // mirrored into the display name only — never into role/permission fields.
+  function reconcileNative() {
+    let touched = false
+    const archived = new Set(archivedSessionIds())
+    for (const rec of Object.values(state.sessions)) {
+      if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') continue
+      let nativeTitle = ''
+      try { const ag = ctx.agents.get(rec.id); nativeTitle = ag && ag.session && ag.session.header && ag.session.header.title ? String(ag.session.header.title) : '' } catch { /* offline */ }
+      const ws = getWorkspace(rec.workspaceId)
+      let reason = ''
+      if (!ws) reason = 'workspace-removed'
+      else if (archived.has(rec.id)) reason = 'session-archived'
+      else if (!ctx.agents.get(rec.id) && Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && !ws.sessionIds.includes(rec.id)) reason = 'session-detached'
+      if (reason && !rec.lost) {
+        rec.lost = true; rec.lostAt = now(); rec.lostReason = reason; rec.updatedAt = now(); touched = true
+        audit('session-lost', rec.id + ' ' + rec.name + ' reason=' + reason)
+        releaseScoped(rec.id)
+        for (const task of Object.values(state.tasks)) {
+          if (task.sessionId === rec.id && task.status === 'running') {
+            task.status = 'interrupted'; task.interruptedAt = now(); task.interruptReason = 'session-lost'; task.interruptedFrom = task.submissionPending ? 'submitting' : 'running'; task.updatedAt = now(); interruptedNotice(task)
+          } else if (task.sessionId === rec.id && ['queued', 'waiting'].includes(task.status)) {
+            task.lostBlocked = true; task.queueReason = '执行会话已失联（' + reason + '），已隔离暂停'; task.updatedAt = now()
+          } else if (task.parentSessionId === rec.id && ['queued', 'waiting'].includes(task.status)) {
+            task.lostBlocked = true; task.queueReason = '负责会话已失联（' + reason + '），相关任务已隔离暂停'; task.updatedAt = now()
+          }
+        }
+      }
+      if (nativeTitle && !rec.locked && nativeTitle !== rec.name) {
+        const old = rec.name; rec.name = nativeTitle; rec.updatedAt = now(); touched = true
+        audit('native-rename-synced', rec.id + ' ' + old + ' → ' + nativeTitle)
+        try { const p = state.entities && state.entities.sessions && state.entities.sessions[rec.id]; if (p) { p.title = nativeTitle; p.updatedAt = now() } } catch { /* absent */ }
+      }
+    }
+    for (const nw of nativeWorkspaces()) {
+      const wr = state.workspaces[nw.id]
+      if (wr && !wr.locked && nw.title && wr.name !== nw.title) { wr.name = nw.title; wr.updatedAt = now(); touched = true; audit('workspace-rename-synced', nw.id + ' ' + nw.title) }
+    }
+    if (touched) save()
+    return touched
+  }
   function addTaskMessage(rec, task, header, id) {
     return { id: id || randomUUID(), role: 'user', content: [{ type: 'text', text: header }], source: { kind: 'dsh-orchestrator', form: 'notice', summary: String(task?.title || task?.id || '编排通知').slice(0, 160) } }
   }
 
+  function queueNotice(fromSessionId, toSessionId, taskId, kind, text, options = {}) {
+    const msg = { id: shortId('msg'), fromSessionId, toSessionId, taskId: taskId || null, kind, text: String(text || ''), createdAt: now(), deliveredAt: null, readAt: null, messageId: null, mode: null, attempts: 0, sentAt: null, sentSeq: null, sendingAt: null, acknowledgedAt: null, acknowledgedSeq: null, droppedAt: null, retryAfter: null, hold: !!options.hold }
+    state.inbox.push(msg); return msg
+  }
   function enqueue(fromSessionId, toSessionId, taskId, kind, text, options = {}) {
-    const msg = { id: shortId('msg'), fromSessionId, toSessionId, taskId: taskId || null, kind, text: String(text || ''), createdAt: now(), deliveredAt: null, readAt: null, messageId: null, mode: null, attempts: 0, sentAt: null, sentSeq: null, acknowledgedAt: null, acknowledgedSeq: null, droppedAt: null, retryAfter: null, hold: !!options.hold }
-    state.inbox.push(msg); if (state.inbox.length > 1000) state.inbox = state.inbox.slice(-1000)
+    const msg = queueNotice(fromSessionId, toSessionId, taskId, kind, text, options)
     save(); void deliverPending(); return msg
   }
 
@@ -625,18 +839,57 @@ export function apply(ctx, config = {}) {
     if (changed) save()
   }
 
-  const INBOX_LABEL = { assigned: '任务已交办', result: '交付已封存，待验收', question: '等待你的澄清或判断', failure: '任务失败', instructed: '下一步补充', instruction: '负责人补充指示', user: '负责人发来的消息', timeout: '长时间没有活动', dependency: '前置依赖已满足', dependency_blocked: '前置依赖未完成' }
+  const INBOX_LABEL = { assigned: '任务已交办', interrupted: '任务中断待确认', result: '交付已封存，待验收', question: '等待你的澄清或判断', failure: '任务失败', instructed: '下一步补充', instruction: '负责人补充指示', user: '负责人发来的消息', timeout: '长时间没有活动', dependency: '前置依赖已满足', dependency_blocked: '前置依赖未完成' }
+
+  // v0.5: crash-window reconciliation for messages whose native call may or may not have happened.
+  // The message (with a generated messageId) is persisted BEFORE followup/steer is invoked.
+  // After a restart the id is looked up in the native session log: present → delivered/claimed;
+  // never seen → safe to resend; session unreachable → keep waiting, never resend blindly.
+  async function reconcileSending() {
+    const stuck = state.inbox.filter((m) => m.sendingAt && !m.deliveredAt && !m.cancelledAt && !m.acknowledgedAt)
+    if (!stuck.length) return
+    let changed = false
+    const backoff = new Date(Date.now() + Math.max(50, state.config.deliveryRetryMs)).toISOString()
+    for (const msg of stuck) {
+      const targetRec = state.sessions[msg.toSessionId]
+      if (!targetRec || targetRec.kind === 'retired' || targetRec.kind === 'legacy') { msg.sendingAt = null; msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; changed = true; continue }
+      if (targetRec.lost) { msg.deliveryError = '等待目标会话恢复后对账'; continue }
+      let live = ctx.agents.get(msg.toSessionId)
+      if (!live) live = await ensureLive(msg.toSessionId)
+      if (!live) { if (!msg.deliveryError) { msg.deliveryError = '重启对账：会话暂不可用，等待联机后再判定是否重发'; changed = true } continue }
+      let events
+      try { events = await live.session.readEvents(0) } catch (e) { msg.deliveryError = '重启对账失败：' + (e && e.message || String(e)); changed = true; continue }
+      const r = receiptState(events, msg.messageId)
+      if (r.status === 'claimed' || r.status === 'pending') {
+        msg.deliveredAt = msg.deliveredAt || msg.sendingAt || now(); msg.sendingAt = null; msg.deliveryError = undefined
+        if (r.status === 'claimed') { msg.acknowledgedAt = now(); msg.acknowledgedSeq = r.seq || null }
+        changed = true; audit('inbox-reconciled', { inboxId: msg.id, to: msg.toSessionId, result: r.status })
+      } else {
+        // unknown or dropped: the id is not in the native queue/log → the native call did not take effect.
+        msg.sendingAt = null; msg.deliveredAt = null; msg.messageId = null; msg.mode = null; msg.sentAt = null; msg.sentSeq = null
+        msg.deliveryError = '重启对账：消息未进入原生队列，将重发'; msg.retryAfter = backoff; changed = true
+        audit('inbox-reconciled', { inboxId: msg.id, to: msg.toSessionId, result: r.status === 'dropped' ? 'dropped' : 'not-sent' })
+      }
+    }
+    if (changed) save()
+  }
+
+  function hasPendingDelivery() {
+    return state.inbox.some((m) => !m.cancelledAt && ((!m.deliveredAt && !m.acknowledgedAt) || (m.deliveredAt && !m.acknowledgedAt && !m.droppedAt)))
+  }
 
   async function deliverPending() {
     if (delivering || stopped) return; delivering = true;
     try {
       for (let pass = 0; pass < 5; pass++) {
+        await reconcileSending(); if (stopped) break;
         await reconcileReceipts(); if (stopped) break;
-        const pending = state.inbox.filter(m => !m.deliveredAt && !m.cancelledAt && !m.acknowledgedAt && (!m.retryAfter || Date.parse(m.retryAfter) <= Date.now()));
+        const pending = state.inbox.filter(m => !m.deliveredAt && !m.cancelledAt && !m.acknowledgedAt && !m.sendingAt && (!m.retryAfter || Date.parse(m.retryAfter) <= Date.now()));
         let progressed = false;
         for (const msg of pending) {
           if (stopped) break;
           const targetRec = state.sessions[msg.toSessionId]; if (!targetRec || targetRec.kind === 'retired' || targetRec.kind === 'legacy') { msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; save(); continue }
+          if (targetRec.lost) continue
           const task = msg.taskId ? state.tasks[msg.taskId] : null;
           if (task && task.status === 'cancelled' && msg.kind !== 'cancelled') { msg.cancelledAt = now(); msg.cancelReason = '任务已取消'; save(); continue }
           const agent = await ensureLive(msg.toSessionId); if (!agent) continue; configureAgent(agent, targetRec);
@@ -644,15 +897,18 @@ export function apply(ctx, config = {}) {
           const label = INBOX_LABEL[msg.kind] || msg.kind; const header = useSteer ? `【下一步补充 · ${label} · 不必等当前任务结束】` : `【${label}】`;
           const id = randomUUID(); const dm = addTaskMessage(targetRec, task || { id: msg.taskId }, header + '\n' + msg.text, id);
           const before = Number(agent.session.seq) || 0;
+          // Persist the delivery intent (message id + mode + timestamp) BEFORE calling native followup/steer,
+          // so a crash between the native call and our save can be reconciled instead of duplicated.
+          msg.messageId = id; msg.mode = useSteer ? 'steer' : 'followup'; msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sentSeq = before; msg.sendingAt = msg.sentAt; msg.deliveryError = undefined; msg.retryAfter = null; save();
           try {
             if (useSteer) agent.steer(dm); else if (typeof agent.followup === 'function') agent.followup(dm); else throw new Error('当前 Agent 不支持投递消息');
-            msg.messageId = id; msg.mode = useSteer ? 'steer' : 'followup'; msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sentSeq = before; msg.deliveredAt = now(); msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.retryAfter = null; msg.deliveryError = undefined; progressed = true; save();
+            msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; progressed = true; save();
             watchAgent(msg.toSessionId, agent);
           } catch (e) { const failures = Math.max(1, Number(msg.deliveryFailures) || 0) + 1; msg.deliveryFailures = failures; msg.deliveryError = e?.message || String(e); msg.retryAt = now(); msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); save() }
         }
         if (!progressed) break;
       }
-    } catch (e) { log('deliverPending error', e?.message || String(e)) } finally { delivering = false; if (!stopped && state.inbox.some(m => !m.cancelledAt && ((!m.deliveredAt && !m.acknowledgedAt) || (m.deliveredAt && !m.acknowledgedAt && !m.droppedAt)))) { setTimeout(() => { void deliverPending() }, Math.max(20, state.config.deliveryRetryMs)).unref?.() } }
+    } catch (e) { warn('deliverPending error', e?.message || String(e)) } finally { delivering = false; if (!stopped && hasPendingDelivery()) { setTimeout(() => { void deliverPending() }, Math.max(20, state.config.deliveryRetryMs)).unref?.() } }
   }
 
   function tasksFor(sessionId) { return Object.values(state.tasks).filter((t) => t.sessionId === sessionId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) }
@@ -660,7 +916,7 @@ export function apply(ctx, config = {}) {
     let agent = ctx.agents.get(sessionId)
     const rec = state.sessions[sessionId]
     if (agent) { if (rec && rec.kind === 'coordinator' && state.preferences.onboarding.completed) await prepareCoordinator(agent, rec); else if (rec && rec.kind !== 'retired' && rec.kind !== 'legacy') configureAgent(agent, rec); return agent }
-    if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') return undefined
+    if (!rec || rec.kind === 'retired' || rec.kind === 'legacy' || rec.lost) return undefined
     if (resuming.has(sessionId)) return resuming.get(sessionId)
     const pending = (async () => {
       let a = ctx.agents.get(sessionId)
@@ -686,7 +942,7 @@ export function apply(ctx, config = {}) {
     const parent = state.sessions[task.parentSessionId]
     if (parent) { parent.lastUpdateAt = now(); parent.lastUpdate = task.title + ': ' + status }
   }
-  function clearSubmission(task) { task.submissionPending = undefined; task.result = undefined; task.delivery = undefined; task.submittedAt = undefined; task.sealedAt = undefined }
+  function clearSubmission(task) { task.submissionPending = undefined; task.result = undefined; task.delivery = undefined; task.submittedAt = undefined; task.sealedAt = undefined; task.artifactManifest = undefined; task.reviewVerdict = undefined }
   function retryOrFail(task, detail) {
     task.error = String(detail || '未知错误').slice(0, 8000)
     updateParentSummary(task, task.error)
@@ -706,6 +962,10 @@ export function apply(ctx, config = {}) {
   }
   async function startTask(task) {
     if (task.status !== 'queued' || stopped) return
+    const gate = projectBlockReason(task)
+    if (gate) { task.queueReason = gate; return }
+    const recGate = state.sessions[task.sessionId]
+    if (recGate && recGate.lost) { task.queueReason = '执行会话已失联，已隔离暂停'; return }
     if (!modelPolicy()) { task.status = 'blocked'; task.blocker = '请先在调度台完成首次模型与预设偏好设置'; task.updatedAt = now(); save(); audit('task-awaiting-onboarding', task.id); return }
     const rec = state.sessions[task.sessionId]
     if (!rec) { retryOrFail(task, '执行会话已不存在'); return }
@@ -726,18 +986,59 @@ export function apply(ctx, config = {}) {
     if (scheduling || stopped) return
     scheduling = true
     try {
-      let running = Object.values(state.tasks).filter((t) => t.status === 'running').length
       const limit = Math.max(1, Math.min(32, Number(state.config.maxParallel) || 4))
+      let running = Object.values(state.tasks).filter((t) => t.status === 'running').length
+      // v0.5: project.status is a hard dispatch gate; queued work is served round-robin by project.
       const queued = Object.values(state.tasks).filter((t) => t.status === 'queued').sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+      const blockedReason = new Map()
+      const eligible = []
       for (const task of queued) {
-        if (running >= limit) break
-        if (!task.parentSessionId || (!state.sessions[task.parentSessionId] && task.manual !== true)) continue
-        // Waiting dependencies must all reach accepted completion before work starts.
+        const parent = task.parentSessionId ? state.sessions[task.parentSessionId] : null
+        if (task.parentSessionId && !parent && task.manual !== true) { blockedReason.set(task.id, '父级负责会话不存在'); continue }
+        const workerRec = state.sessions[task.sessionId]
+        if (!workerRec) { blockedReason.set(task.id, '执行会话已不存在'); continue }
+        if (workerRec.lost) { blockedReason.set(task.id, '执行会话已失联，等待恢复或退役'); continue }
+        if (parent && parent.lost) { blockedReason.set(task.id, '负责会话已失联，等待恢复或退役'); continue }
+        if (task.lostBlocked) { blockedReason.set(task.id, task.queueReason || '相关会话失联，已隔离暂停'); continue }
         const deps = Array.isArray(task.dependsOn) ? task.dependsOn : []
-        if (deps.some((id) => !state.tasks[id] || state.tasks[id].status !== 'completed')) continue
-        running++
-        await startTask(task)
+        if (deps.some((id) => !state.tasks[id] || state.tasks[id].status !== 'completed')) { blockedReason.set(task.id, '等待前置任务验收完成'); continue }
+        const gate = projectBlockReason(task)
+        if (gate) { blockedReason.set(task.id, gate); continue }
+        eligible.push(task)
       }
+      const byProject = new Map()
+      for (const t of eligible) { const key = t.projectId || '__none__'; if (!byProject.has(key)) byProject.set(key, []); byProject.get(key).push(t) }
+      const keys = [...byProject.keys()].sort()
+      let start = 0
+      if (state.rr && state.rr.lastProjectId && keys.includes(state.rr.lastProjectId)) start = (keys.indexOf(state.rr.lastProjectId) + 1) % keys.length
+      const order = keys.slice(start).concat(keys.slice(0, start))
+      let progressed = false
+      for (const key of order) {
+        while (running < limit) {
+          const next = byProject.get(key).shift()
+          if (!next) break
+          if (state.tasks[next.id] !== next || next.status !== 'queued') continue
+          running++
+          if (key !== '__none__') state.rr = { lastProjectId: key }
+          await startTask(next)
+          progressed = true
+        }
+        if (running >= limit) break
+      }
+      // Make the queue reason visible on every queued/waiting task (why is it not running?).
+      const runningNow = Object.values(state.tasks).filter((t) => t.status === 'running').length
+      let changed = false
+      for (const t of Object.values(state.tasks)) {
+        if (t.status === 'waiting' || t.status === 'queued') {
+          let r = ''
+          if (t.status === 'waiting') r = t.waitingFor && t.waitingFor.length ? '等待前置任务：' + t.waitingFor.join('、') : '等待前置任务验收完成'
+          else r = blockedReason.get(t.id) || ''
+          if (!r && runningNow >= limit) r = '等待并发名额（' + runningNow + '/' + limit + '）'
+          if (!r) r = '等待下一轮调度'
+          if (t.queueReason !== r) { t.queueReason = r; changed = true }
+        } else if (t.queueReason !== undefined) { t.queueReason = undefined; changed = true }
+      }
+      if (changed || progressed) save()
     } catch (e) { warn('scheduler failed', e && e.message || String(e)) }
     finally { scheduling = false }
   }
@@ -753,14 +1054,138 @@ export function apply(ctx, config = {}) {
       else void deliverPending()
     }).catch((e) => { rt.watching = false; warn('idle watch failed', sessionId, e && e.message || String(e)) })
   }
+  // ---- v0.5: sealed artifact manifest (size / sha256 / existence, bound to the worker workspace root) ----
+  function hashFileSha256(filePath) {
+    const h = createHash('sha256')
+    let fd
+    try {
+      fd = fs.openSync(filePath, 'r')
+      const buf = Buffer.allocUnsafe(1 << 16)
+      let n
+      while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n))
+      return h.digest('hex')
+    } finally { if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* ignore */ } } }
+  }
+  function manifestEntryFor(task, index, entry) {
+    const base = { index, entry: String(entry) }
+    const rootText = state.workspaces[task.workspaceId] && state.workspaces[task.workspaceId].diskPath
+    if (!entry || String(entry).includes('\0') || /[*?\[\]{}]/.test(String(entry)) || /^[a-z][a-z0-9+.-]*:\/\//i.test(String(entry))) return Object.assign(base, { kind: 'nonlocal', exists: false, note: '非本地文件条目，不做文件封存校验' })
+    if (!rootText) return Object.assign(base, { kind: 'nonlocal', exists: false, note: '当前执行席位工作区目录不可用，未做文件封存校验' })
+    let root
+    try { root = fs.realpathSync(rootText) } catch { return Object.assign(base, { kind: 'nonlocal', exists: false, note: '当前执行席位工作区目录不可用，未做文件封存校验' }) }
+    const lexical = path.resolve(root, String(entry))
+    if (!withinRoot(lexical, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '条目越出当前工作区边界，不纳入文件封存校验' })
+    let real
+    try { real = fs.realpathSync(lexical) } catch { return Object.assign(base, { kind: 'local', exists: false, checkedAt: now() }) }
+    if (!withinRoot(real, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '实际指向工作区之外，不纳入文件封存校验' })
+    let st
+    try { st = fs.statSync(real) } catch { return Object.assign(base, { kind: 'local', exists: false, checkedAt: now() }) }
+    if (st.isDirectory()) return Object.assign(base, { kind: 'directory', exists: true, size: st.size, checkedAt: now() })
+    if (!st.isFile()) return Object.assign(base, { kind: 'other', exists: true, size: st.size, checkedAt: now() })
+    return Object.assign(base, { kind: 'file', exists: true, size: st.size, sha256: hashFileSha256(real), checkedAt: now() })
+  }
+  function buildArtifactManifest(task) {
+    const list = (task.delivery && Array.isArray(task.delivery.artifacts)) ? task.delivery.artifacts : []
+    return { version: 1, sealedAt: now(), workspaceId: task.workspaceId || null, entries: list.map((e, i) => manifestEntryFor(task, i, e)) }
+  }
+  function verifyArtifactManifest(task) {
+    const man = task.artifactManifest
+    if (!man || !Array.isArray(man.entries)) return { ok: true, checked: 0, failures: [], notChecked: [] }
+    const failures = []; const notChecked = []; let checked = 0
+    for (const sealed of man.entries) {
+      if (sealed.kind !== 'file' && sealed.kind !== 'directory') { notChecked.push({ index: sealed.index, entry: sealed.entry, reason: sealed.note || sealed.kind }); continue }
+      checked++
+      const cur = manifestEntryFor(task, sealed.index, sealed.entry)
+      if (!cur.exists) { failures.push({ index: sealed.index, entry: sealed.entry, status: sealed.exists ? 'missing' : 'missing-at-seal', expected: { kind: sealed.kind, exists: sealed.exists, size: sealed.size, sha256: sealed.sha256 } }); continue }
+      if (sealed.kind === 'file' && (cur.kind !== 'file' || cur.size !== sealed.size || cur.sha256 !== sealed.sha256)) failures.push({ index: sealed.index, entry: sealed.entry, status: 'changed', expected: { kind: sealed.kind, exists: sealed.exists, size: sealed.size, sha256: sealed.sha256 }, current: { kind: cur.kind, exists: cur.exists, size: cur.size, sha256: cur.sha256 } })
+      else if (sealed.kind === 'directory' && cur.kind !== 'directory') failures.push({ index: sealed.index, entry: sealed.entry, status: 'changed', expected: { kind: 'directory' }, current: { kind: cur.kind } })
+    }
+    return { ok: failures.length === 0, checked, failures, notChecked }
+  }
+  function verifyForAcceptance(task) {
+    const v = verifyArtifactManifest(task)
+    if (!v.ok) {
+      const why = v.failures.map((f) => {
+        const st = f.status === 'changed' ? '已被修改' : '缺失'
+        const exp = f.expected && f.expected.sha256 ? '（封存 sha256 ' + String(f.expected.sha256).slice(0, 12) + '…）' : ''
+        const cur = f.current && f.current.sha256 ? '，当前 sha256 ' + String(f.current.sha256).slice(0, 12) + '…' : ''
+        return '[' + f.index + '] ' + f.entry + ' ' + st + exp + cur
+      }).join('；')
+      throw new Error('封存产物校验失败，已阻止验收：' + why + '。请打回重提（reject，让成员恢复并重新交付），或让成员把文件恢复到封存状态后重试验收；不能只信摘要文本。')
+    }
+    if (task.risk === 'high' && !task.reviewOf) {
+      const seals = Array.isArray(task.reviewSeals) ? task.reviewSeals : []
+      const valid = seals.filter((r) => r && r.verdict === 'approved' && r.reviewerSessionId && r.reviewerSessionId !== task.sessionId && r.forSubmissionAt === task.submittedAt)
+      if (!valid.length) throw new Error('该任务标记为高风险：验收前必须先由独立审查成员提交审查任务并封存 approved 结论（orch_dispatch reviewOf=' + task.id + '，或 orch_manage requireReview）。现有审查封存：' + (seals.length ? seals.map((r) => r.verdict + ' by ' + r.reviewerName).join('；') : '无'))
+    }
+    return v
+  }
+  function interruptedNotice(task) {
+    if (!task || task._interruptNotified) return
+    const parent = state.sessions[task.parentSessionId]
+    if (!parent || parent.kind !== 'coordinator' || parent.retiredAt) return
+    task._interruptNotified = true
+    const why = task.interruptReason || task.interruptedBy || 'host-restart'
+    const extra = task.interruptedFrom === 'submitting' ? '（中断发生在提交流程中：已收到的交付尚未封存，请核对是否完整）' : ''
+    queueNotice(task.sessionId, parent.id, task.id, 'interrupted', '任务「' + task.title + '」因' + why + '中断，状态为「中断待确认」（interrupted）' + extra + '。已停止自动重试，不会自动重新入队。请负责会话先只读核对（orch_inspect / 会话记录 / 产物），再显式决定：orch_manage retry（需 confirm:true，说明可能重复副作用）、orch_dispatch 重派，或 cancel。需要用户拍板的先问用户。')
+    save()
+  }
+  function projectBlockReason(task) {
+    if (!task || !task.projectId) return ''
+    const p = state.projects[task.projectId]
+    if (!p) return '所属项目不存在，禁止调度'
+    if (p.status === 'paused') return '项目已暂停（paused），排队任务不被调度'
+    if (p.status === 'done') return '项目已完成（done），不再调度任务'
+    if (p.status === 'cancelled') return '项目已取消（cancelled），禁止调度任务'
+    return ''
+  }
+  function findLiveAgent(sessionId) { try { return ctx.agents.get(sessionId) } catch { return undefined } }
+  function deliverQueueNotice(fromSessionId, task, type, messageText) {
+    try { enqueue(fromSessionId, task.parentSessionId, task.id, type, messageText) } catch { /* best effort */ }
+  }
+  // v0.5: on load or hot-unload, in-flight tasks (running, or a submission awaiting seal) become
+  // interrupted and are never auto-requeued. Not-started tasks (queued/waiting) continue normally.
+  function interruptInFlight(reasonTag) {
+    const at = now(); let changed = false
+    for (const task of Object.values(state.tasks)) {
+      if (!task || task.status !== 'running') continue
+      const submitting = !!task.submissionPending
+      task.status = 'interrupted'; task.interruptedAt = at; task.interruptedFrom = submitting ? 'submitting' : 'running'; task.interruptedBy = reasonTag
+      task.interruptReason = reasonTag === 'plugin-unload' ? '插件重载' : reasonTag === 'session-lost' ? '执行会话失联' : '编排宿主重启'
+      task.updatedAt = at; task.queueReason = undefined
+      changed = true
+      audit('task-interrupted', task.id + ' from=' + task.interruptedFrom + ' submitting=' + submitting)
+    }
+    if (changed) save()
+    return changed
+  }
+  function notifyInterrupted() {
+    for (const task of Object.values(state.tasks)) {
+      if (task && task.status === 'interrupted' && !task._interruptNotified) interruptedNotice(task)
+    }
+  }
   function deliveryPacket(task) {
     const d = task.delivery
-    return '任务「' + task.title + '」的交付已封存，等待验收（不是已完成）。\n摘要：' + d.summary + (d.artifacts.length ? '\n产物：' + d.artifacts.join('；') : '') + (d.verification ? '\n自测证据：' + d.verification : '\n自测证据：未提供') + (d.risks ? '\n残余风险：' + d.risks : '') + '\n请核对摘要与验收标准；需要只读核对产物用 orch_inspect(taskId=\'' + task.id + '\', action=stat/read/hash)。确认后用 orch_manage(accept/reject, taskId=' + task.id + ', note=...)。'
+    const man = task.artifactManifest && Array.isArray(task.artifactManifest.entries) && task.artifactManifest.entries.length ? '\n封存产物清单（验收前服务端会再次校验）：' + task.artifactManifest.entries.map((e) => '[' + e.index + '] ' + e.entry + ' ' + (e.exists ? (e.kind === 'file' ? e.size + 'B sha256=' + String(e.sha256 || '').slice(0, 16) + '…' : e.kind) : '缺失') ).join('；') : ''
+    return '任务「' + task.title + '」的交付已封存，等待验收（不是已完成）。\n摘要：' + d.summary + (d.artifacts.length ? '\n产物：' + d.artifacts.join('；') : '') + (d.verification ? '\n自测证据：' + d.verification : '\n自测证据：未提供') + (d.risks ? '\n残余风险：' + d.risks : '') + man + (task.reviewOf ? '\n本任务为独立审查任务，验收将把审查结论记入被审查任务的封存审查记录。' : task.risk === 'high' ? '\n高风险任务：验收前需独立审查成员封存 approved 结论。' : '') + '\n请核对摘要与验收标准；需要只读核对产物用 orch_inspect(taskId=\'' + task.id + '\', action=stat/read/hash)。确认后用 orch_manage(accept/reject, taskId=' + task.id + ', note=...)。'
   }
   function sealSubmission(task, reason = 'idle') {
     if (!task || !task.submissionPending || task.status !== 'running') return false
     const body = task.submissionPending.result
+    // v0.5: the declared local artifacts are hashed and frozen at seal time. Later changes block acceptance.
+    task.artifactManifest = buildArtifactManifest(task)
     task.status = 'submitted'; task.sealedAt = now(); task.updatedAt = now(); task.completedAt = undefined; task.submissionPending = undefined; task.lastActivityAt = task.lastActivityAt || now()
+    if (task.reviewOf) {
+      const original = state.tasks[task.reviewOf]
+      if (original) {
+        // Reviewer verdicts are appended by the orchestrator only; workers can never edit them.
+        original.reviewSeals = Array.isArray(original.reviewSeals) ? original.reviewSeals : []
+        original.reviewSeals.push({ id: randomUUID(), reviewTaskId: task.id, reviewerSessionId: task.sessionId, reviewerName: task.assigneeName || task.sessionId, verdict: task.reviewVerdict || 'pending', summary: (task.delivery && task.delivery.summary || '').slice(0, 2000), at: task.sealedAt, forSubmissionAt: original.submittedAt || null })
+        original.updatedAt = now()
+        audit('review-sealed', task.id + ' for ' + original.id + ' verdict=' + (task.reviewVerdict || 'pending'))
+        save()
+      }
+    }
     updateParentSummary(task, 'submitted'); save(); audit('task-submission-sealed', task.id + ' via ' + reason)
     enqueue(task.sessionId, task.parentSessionId, task.id, 'result', deliveryPacket(task))
     return true
@@ -809,6 +1234,8 @@ export function apply(ctx, config = {}) {
     if (!task) task = tasksFor(caller).reverse().find((t) => ['running', 'needs_report', 'blocked', 'submitted'].includes(t.status)) || tasksFor(caller).reverse()[0]
     if (!task || task.sessionId !== caller) throw new Error('没有可上报的已分配任务')
     if (task.status === 'cancelled') throw new Error('任务已取消，不能再上报')
+    if (kind === 'result' && task.reviewOf && !['approved', 'rejected'].includes(args.verdict)) throw new Error('独立审查任务的 result 必须带 verdict=approved 或 rejected（摘要写明审查结论）')
+    if (kind === 'result' && !task.reviewOf && args.verdict !== undefined && !['approved', 'rejected'].includes(args.verdict)) throw new Error('verdict 只能是 approved 或 rejected')
     if (task.submissionPending) {
       if (kind === 'result') return { ok: true, taskId: task.id, status: 'running', verdict: 'pending', idempotent: true, message: '交付已收妥，等待本轮结束封存；不能继续执行普通工具。' }
       throw new Error('交付已收妥、本轮即将封存，不能再改变任务状态；请等待验收。')
@@ -816,13 +1243,13 @@ export function apply(ctx, config = {}) {
     if (['completed', 'submitted'].includes(task.status) && kind === 'result') return clone({ ok: true, taskId: task.id, status: task.status, verdict: task.review && task.review.verdict || 'pending', idempotent: true })
     if (task.status === 'completed') throw new Error('任务已经验收完成，不能重新提交；如需新工作请由负责会话新建任务')
     if (task.status === 'submitted') throw new Error('交付已提交待验收，不能改变任务状态；请等待负责会话明确接受或打回')
-    if (kind === 'result' && ['queued', 'failed', 'waiting', 'needs_report', 'blocked'].includes(task.status)) throw new Error('任务当前不在可提交状态：' + task.status)
-    if (['progress', 'blocked', 'question', 'error'].includes(kind) && ['queued', 'failed', 'needs_report', 'waiting'].includes(task.status)) throw new Error('任务当前没有可上报的执行回合：' + task.status)
+    if (kind === 'result' && ['queued', 'failed', 'waiting', 'needs_report', 'blocked', 'interrupted'].includes(task.status)) throw new Error('任务当前不在可提交状态：' + task.status + (task.status === 'interrupted' ? '（中断待确认：需负责会话先显式决定重试/重派后再执行）' : ''))
+    if (['progress', 'blocked', 'question', 'error'].includes(kind) && ['queued', 'failed', 'needs_report', 'waiting', 'interrupted'].includes(task.status)) throw new Error('任务当前没有可上报的执行回合：' + task.status)
     task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
     if (kind === 'progress') { task.lastProgress = body.slice(0, 3000); rec.updatedAt = now(); save(); audit('task-progress', task.id + ' ' + body.length + 'ch'); return { ok: true, taskId: task.id, status: task.status, wake: false } }
     else if (kind === 'result') {
       if (task.status !== 'running') throw new Error('只有运行中的任务可以提交交付：' + task.status)
-      task.delivery = normalizeDelivery(args, body); task.result = body; task.submittedAt = now(); task.submissionPending = { result: body, receivedAt: task.submittedAt }; rec.lastSummary = body.slice(0, 1200); rec.updatedAt = now(); updateParentSummary(task, '交付已收妥，封存中'); save(); audit('task-submission-received', task.id + ' ' + body.length + 'ch')
+      task.delivery = normalizeDelivery(args, body); task.result = body; task.submittedAt = now(); task.submissionPending = { result: body, receivedAt: task.submittedAt }; if (task.reviewOf) task.reviewVerdict = args.verdict; rec.lastSummary = body.slice(0, 1200); rec.updatedAt = now(); updateParentSummary(task, '交付已收妥，封存中'); save(); audit('task-submission-received', task.id + ' ' + body.length + 'ch')
       return { ok: true, taskId: task.id, status: 'running', submission: 'awaiting-seal', verdict: 'pending', message: '交付已收妥，普通执行工具已冻结。请立刻结束本轮，不再执行普通工具；封存后负责会话会收到通知。' }
     }
     else if (kind === 'blocked' || kind === 'question') { task.status = 'blocked'; task.blocker = body; rec.lastSummary = body.slice(0, 1000); rec.updatedAt = now(); updateParentSummary(task, 'blocked'); save(); audit('task-blocked', task.id); enqueue(caller, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」需要确认/存在阻塞。\n' + body) }
@@ -856,12 +1283,14 @@ export function apply(ctx, config = {}) {
     info('role workspace created', roleKey, wsRec.id, why)
     return { wsRec, native, created: true }
   }
-  async function allocateSeat(caller, parent, roleKey, requestedSessionId, reason, effort) {
+  async function allocateSeat(caller, parent, roleKey, requestedSessionId, reason, effort, excludeSessionId) {
     const role = state.roles[roleKey]
     if (requestedSessionId) {
       const target = state.sessions[requestedSessionId]
       if (!descendant(target && target.id, caller)) throw new Error('只能调用自己项目下属的空闲角色席位')
       if (target.kind !== 'worker') throw new Error('目标不是执行席位')
+      if (target.lost) throw new Error('目标席位已失联：请先恢复原件或显式退役，不能复用')
+      if (excludeSessionId && target.id === excludeSessionId) throw new Error('独立审查不能由原执行成员自审：请省略 sessionId 由调度台分配其他空闲席位或新建席位')
       if (target.roleRef !== roleKey) throw new Error('目标席位的角色是 ' + target.roleRef + '，与 roleRef=' + roleKey + ' 不一致')
       const wsRec = state.workspaces[target.workspaceId]
       if (!wsRec || wsRec.kind !== 'role') throw new Error('目标席位不属于持久角色工作区')
@@ -872,7 +1301,7 @@ export function apply(ctx, config = {}) {
     }
     const ensured = await ensureRoleWorkspace(caller, roleKey, reason)
     const wsRec = ensured.wsRec
-    let sessionRec = seatsOf(wsRec.id, roleKey).find((s) => !sessionBusy(s))
+    let sessionRec = seatsOf(wsRec.id, roleKey).find((s) => !sessionBusy(s) && !s.lost && !s.retiredAt && s.id !== excludeSessionId)
     let seatCreated = false
     if (!sessionRec) {
       const maxSeat = seatsOf(wsRec.id, roleKey).reduce((m, s) => Math.max(m, Number(s.seat) || 1), 0)
@@ -892,13 +1321,32 @@ export function apply(ctx, config = {}) {
     const parent = state.sessions[caller]
     if (!parent || parent.kind !== 'coordinator' || parent.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前主工作区的项目负责会话可以分派任务')
     if (!modelPolicy()) throw new Error('请先在调度台完成首次模型与 DSH 预设偏好设置，再分派任务')
-    const title = text(args.title, 120)
+    // v0.5: claim any orphan projects transferred to this main workspace by a handover.
+    claimOrphanProjects(caller)
+    const reviewOf = optionalText(args.reviewOf, 100) || ''
+    let reviewTarget = null
+    if (reviewOf) {
+      reviewTarget = state.tasks[reviewOf]
+      if (!reviewTarget) throw new Error('reviewOf 指向的任务不存在：' + reviewOf)
+      if (!ownsTask(caller, reviewTarget)) throw new Error('reviewOf 必须是你自己负责的项目中的任务')
+      if (reviewTarget.reviewOf) throw new Error('审查任务本身不能再作为独立审查对象')
+      if (!['submitted', 'interrupted', 'blocked', 'needs_report'].includes(reviewTarget.status)) throw new Error('该任务当前不需要独立审查（状态 ' + reviewTarget.status + '）')
+    }
+    const title = text(args.title !== undefined ? args.title : (reviewTarget ? '独立审查：' + reviewTarget.title : args.title), 120)
     const brief = text(args.brief || args.description, 30000)
     let requestedDeps = Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : []
     requestedDeps = [...new Set(requestedDeps.filter(Boolean))]; if (requestedDeps.length > 16) throw new Error('一个任务最多依赖 16 个前置任务')
     let project
-    if (args.projectId) { project = state.projects[String(args.projectId)]; if (!project || project.ownerSessionId !== caller) throw new Error('找不到你负责的该项目；先用 orch_project(create 或 list) 建立或选择自己的项目') }
+    if (reviewTarget) {
+      if (args.projectId && String(args.projectId) !== reviewTarget.projectId) throw new Error('reviewOf 任务属于项目 ' + reviewTarget.projectId + '，与 projectId 不一致')
+      project = state.projects[reviewTarget.projectId]
+      if (!project || project.ownerSessionId !== caller) throw new Error('找不到被审查任务所属的项目')
+    } else if (args.projectId) { project = state.projects[String(args.projectId)]; if (!project || project.ownerSessionId !== caller) throw new Error('找不到你负责的该项目；先用 orch_project(create 或 list) 建立或选择自己的项目') }
     else { const at = now(); const autoId = shortId('proj'); project = state.projects[autoId] = { id: autoId, title, brief: optionalText(args.projectBrief, 12000) || brief, acceptance: optionalText(args.acceptance, 8000), status: 'open', ownerSessionId: caller, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at, autoCreated: true } }
+    // v0.5: project.status is a hard dispatch gate. A paused/done/cancelled project never accepts new work,
+    // and dispatch never silently flips such a project back to in_progress.
+    const gateWhy = project.status === 'paused' ? '项目已暂停（paused），不派发新任务；请先 orch_project(update, status=open 或 in_progress) 恢复' : project.status === 'done' ? '项目已完成（done），不能再派发任务；如需后续工作请新建项目' : project.status === 'cancelled' ? '项目已取消（cancelled），禁止派发任务' : ''
+    if (gateWhy) throw new Error(gateWhy)
     for (const depId of requestedDeps) { const dep = state.tasks[depId]; if (!dep || dep.projectId !== project.id || !ownsTask(caller, dep)) throw new Error('依赖必须是同一项目、由你负责的已有任务：' + depId); if (['failed', 'cancelled'].includes(dep.status)) throw new Error('前置任务已失败/取消，不能作为新的依赖：' + depId) }
     const requested = optionalText(args.sessionId, 100)
     let roleKey = optionalText(args.roleRef, 80)
@@ -914,17 +1362,17 @@ export function apply(ctx, config = {}) {
     }
     if (args.effort && !['high', 'low'].includes(args.effort)) throw new Error('effort 只能是 high 或 low（沿用当前模型偏好）')
     const p = modelPolicy(); const selectedEffort = args.effort ? validEffort(args.effort, undefined) : validEffort(state.roles[roleKey].model && state.roles[roleKey].model.reasoningEffort, p[p.defaultEffort] || p.high)
-    const allocated = await allocateSeat(caller, parent, roleKey, requested, optionalText(args.reason, 500), selectedEffort)
+    const allocated = await allocateSeat(caller, parent, roleKey, requested, optionalText(args.reason, 500), selectedEffort, reviewTarget ? reviewTarget.sessionId : undefined)
     const sessionRec = allocated.sessionRec
     sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.updatedAt = now()
     const rt = runtime.get(sessionRec.id); if (rt) refreshPrompt(rt.agent, sessionRec)
-    const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed'); const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, createdAt: at, updatedAt: at }
-    state.tasks[task.id] = task; project.status = 'in_progress'; project.updatedAt = at
+    const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed'); const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
+    state.tasks[task.id] = task; if (project.status === 'open') { project.status = 'in_progress'; project.updatedAt = at }
     parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title
     save(); audit('task-created', task.id + ' ' + title + ' -> ' + task.roleRef + '/' + (sessionRec.seat || 1) + '席 ' + sessionRec.id + (allocated.workspaceCreated ? ' [new-role-workspace]' : '') + (allocated.seatCreated ? ' [new-seat]' : ' [reused-seat]'))
     void kickScheduler()
     const reuse = allocated.seatCreated ? '已为忙碌角色追加持久席位 ' + sessionRec.name : '已复用空闲席位 ' + sessionRec.name
-    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变角色或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变角色或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
   }
   async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort) {
     const role = state.roles[roleKey]
@@ -1157,19 +1605,25 @@ export function apply(ctx, config = {}) {
   function countTasks(projectId) {
     const ts = Object.values(state.tasks).filter((t) => t.projectId === projectId); const counts = {}
     for (const t of ts) counts[t.status] = (counts[t.status] || 0) + 1
-    return { total: ts.length, counts, needsAction: (counts.submitted || 0) + (counts.failed || 0) + (counts.blocked || 0) + (counts.needs_report || 0) }
+    return { total: ts.length, counts, needsAction: (counts.submitted || 0) + (counts.failed || 0) + (counts.blocked || 0) + (counts.needs_report || 0) + (counts.interrupted || 0) }
   }
   function projectSummary(p, full = false) {
-    return { id: p.id, title: p.title, brief: full ? p.brief : p.brief.slice(0, 260), acceptance: full ? p.acceptance : p.acceptance.slice(0, 260), status: p.status, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt }
+    return { id: p.id, title: p.title, brief: full ? (p.brief || '') : String(p.brief || '').slice(0, 260), acceptance: full ? (p.acceptance || '') : String(p.acceptance || '').slice(0, 260), status: p.status, ownerSessionId: p.ownerSessionId || null, mainWorkspaceId: p.mainWorkspaceId || null, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt }
   }
   function projectTool(caller, args) {
     const c = state.sessions[caller]
     if (!c || c.kind !== 'coordinator' || c.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前主工作区的项目负责会话可以管理项目')
     const action = String(args.action || 'list')
+    claimOrphanProjects(caller)
     const own = Object.values(state.projects).filter((p) => p.ownerSessionId === caller)
-    if (action === 'list') return clone({ ok: true, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)) })
+    if (action === 'list') {
+      const history = Object.values(state.projects).filter((p) => TERMINAL_PROJECT.includes(p.status) && p.ownerSessionId !== caller).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 10)
+      return clone({ ok: true, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)), history: history.map((p) => Object.assign(projectSummary(p), { historical: true })) })
+    }
     if (action === 'get') {
-      const p = state.projects[String(args.projectId || '')]; if (!p || p.ownerSessionId !== caller) throw new Error('找不到你负责的该项目')
+      const p = state.projects[String(args.projectId || '')]
+      if (!p) throw new Error('找不到你负责的该项目')
+      if (p.ownerSessionId !== caller && !TERMINAL_PROJECT.includes(p.status)) throw new Error('找不到你负责的该项目')
       const tasks = Object.values(state.tasks).filter((t) => t.projectId === p.id).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).map((t) => ({ id: t.id, title: t.title, status: t.status, assigneeName: t.assigneeName, sessionId: t.sessionId, retries: t.retries || 0, delivery: t.status === 'submitted' || t.status === 'completed' ? t.delivery : undefined, review: t.review, lastProgress: t.lastProgress && t.lastProgress.slice(0, 500), error: t.error && t.error.slice(0, 500), blocker: t.blocker && t.blocker.slice(0, 500), updatedAt: t.updatedAt, submittedAt: t.submittedAt, completedAt: t.completedAt }))
       return clone({ ok: true, project: projectSummary(p, true), tasks })
     }
@@ -1185,7 +1639,19 @@ export function apply(ctx, config = {}) {
       if (args.title !== undefined) p.title = text(args.title, 120)
       if (args.brief !== undefined) p.brief = optionalText(args.brief, 12000)
       if (args.acceptance !== undefined) p.acceptance = optionalText(args.acceptance, 8000)
-      if (args.status !== undefined) { if (!['open', 'in_progress', 'paused', 'done', 'cancelled'].includes(args.status)) throw new Error('项目状态只能是 open/in_progress/paused/done/cancelled'); p.status = args.status }
+      if (args.status !== undefined) {
+        if (!['open', 'in_progress', 'paused', 'done', 'cancelled'].includes(args.status)) throw new Error('项目状态只能是 open/in_progress/paused/done/cancelled')
+        if (args.status === 'done') {
+          const open = Object.values(state.tasks).filter((t) => t.projectId === p.id && !['completed', 'cancelled'].includes(t.status))
+          if (open.length) throw new Error('项目仍有未结束任务，不能标记 done：' + open.map((t) => '「' + t.title + '」(' + t.status + ')').join('；') + '。请先验收或取消这些任务。')
+        }
+        if (args.status === 'cancelled') {
+          for (const t of Object.values(state.tasks)) {
+            if (t.projectId === p.id && ['queued', 'waiting'].includes(t.status)) { t.status = 'cancelled'; t.updatedAt = now(); t.result = '项目已取消'; t.queueReason = undefined; audit('task-cancelled-project', t.id) }
+          }
+        }
+        p.status = args.status
+      }
       p.updatedAt = now(); save(); audit('project-updated', p.id + ' ' + p.status + ' by ' + caller)
       return clone({ ok: true, project: projectSummary(p, true) })
     }
@@ -1263,7 +1729,7 @@ export function apply(ctx, config = {}) {
   }
   function taskActivityReset(task) { task.lastActivityAt = task.status === 'running' ? now() : undefined; task.timeoutNotifiedAt = undefined }
   function clearRetryWarnings(taskId) { let touched = false; for (const t of Object.values(state.tasks)) { if (Array.isArray(t.dependencyWarnedFor) && t.dependencyWarnedFor.includes(taskId)) { t.dependencyWarnedFor = t.dependencyWarnedFor.filter((id) => id !== taskId); if (!t.dependencyWarnedFor.length) t.dependencyWarning = undefined; touched = true } } if (touched) save() }
-  function prepareRetry(task) { clearSubmission(task); task.retries = 0; task.error = undefined; task.review = undefined; task.completedAt = undefined; task.baselineSeq = undefined; task.blocker = undefined; task.needsReportAt = undefined; task.lastProgress = undefined; task.updatedAt = now(); task.waitingFor = (Array.isArray(task.dependsOn) ? task.dependsOn : []).filter((id) => !state.tasks[id] || state.tasks[id].status !== 'completed'); task.status = task.waitingFor.length ? 'waiting' : 'queued'; taskActivityReset(task); clearRetryWarnings(task.id) }
+  function prepareRetry(task) { clearSubmission(task); task.retries = 0; task.error = undefined; task.review = undefined; task.completedAt = undefined; task.baselineSeq = undefined; task.blocker = undefined; task.needsReportAt = undefined; task.lastProgress = undefined; task.interruptedAt = undefined; task.interruptedFrom = undefined; task.interruptedBy = undefined; task.interruptReason = undefined; task._interruptNotified = undefined; task.lostBlocked = undefined; task.queueReason = undefined; task.updatedAt = now(); task.waitingFor = (Array.isArray(task.dependsOn) ? task.dependsOn : []).filter((id) => !state.tasks[id] || state.tasks[id].status !== 'completed'); task.status = task.waitingFor.length ? 'waiting' : 'queued'; taskActivityReset(task); clearRetryWarnings(task.id) }
 
   async function manage(caller, args) {
     const c = caller === 'user' ? { id: 'user', kind: 'coordinator', workspaceId: state.mainWorkspaceId, name: '用户' } : state.sessions[caller]
@@ -1292,6 +1758,7 @@ export function apply(ctx, config = {}) {
     if (action === 'retry') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
       if (['running', 'queued', 'waiting', 'submitted', 'completed'].includes(task.status)) throw new Error('任务正在执行、等待依赖、排队、待验收或已验收；返工请用 reject 保留同一成员上下文')
+      if (task.status === 'interrupted' && args.confirm !== true) throw new Error('任务处于「中断待确认」（可能重复副作用）：请先只读核对产物与会话记录，再显式 retry（必须带 confirm:true 确认接受可能重复执行），或 cancel / 用 orch_dispatch 重派')
       prepareRetry(task); save(); audit('task-manual-retry', task.id); if (task.status === 'queued') void kickScheduler(); return { ok: true, taskId: task.id, status: task.status, ...(task.waitingFor.length ? { waitingFor: task.waitingFor } : {}) }
     }
     if (action === 'cancel') {
@@ -1305,6 +1772,7 @@ export function apply(ctx, config = {}) {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
       if (task.submissionPending || task.status !== 'submitted' || !task.sealedAt) throw new Error('只能验收已封存的通知交付（submitted + sealedAt），当前状态：' + task.status + (task.submissionPending || task.status === 'submitted' ? '（仍在封存）' : ''))
       if (!task.delivery) throw new Error('任务缺少结构化交付，不能验收')
+      if (action === 'accept') verifyForAcceptance(task)
       const note = action === 'accept' ? optionalText(args.note || args.reason || args.message, 4000) : text(args.note || args.reason || args.message, 4000)
       const at = now(); const review = { verdict: action === 'accept' ? 'accepted' : 'rejected', note, at, by: caller, submissionAt: task.submittedAt }
       task.updatedAt = at; task.reviews = Array.isArray(task.reviews) ? task.reviews : []; if (task.review) task.reviews.push(task.review); task.review = review; const project = state.projects[task.projectId]; if (project) { project.updatedAt = at }
@@ -1319,6 +1787,12 @@ export function apply(ctx, config = {}) {
       enqueue(caller, task.sessionId, task.id, 'instruction', '验收未通过，已解锁工具，请在同一会话继续返工，完成后重新用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后工作动作提交。\n负责会话验收意见：' + note)
       return { ok: true, taskId: task.id, status: 'running', verdict: 'rejected', review, sameSessionId: task.sessionId }
     }
+    if (action === 'requireReview') {
+      const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
+      if (['completed', 'cancelled'].includes(task.status)) throw new Error('任务已经结束，不能再要求独立审查')
+      task.risk = 'high'; task.updatedAt = now(); save(); audit('task-review-required', task.id + ' by ' + caller)
+      return { ok: true, taskId: task.id, risk: 'high', message: '已标记为高风险：验收前需由独立审查成员（不能是原执行成员）通过 orch_dispatch(reviewOf=… 原任务 id) 提交审查任务，并以 orch_report(kind=result, verdict=approved|rejected) 封存结论。' }
+    }
     if (action === 'rename') {
       const id = String(args.sessionId || ''); const rec = caller !== 'user' && id === caller ? c : (caller !== 'user' && descendant(id, caller) ? state.sessions[id] : null); if (!rec) throw new Error('只能重命名自己或本项目下属成员')
       if (rec.locked && id !== caller) throw new Error('目标名称已锁定')
@@ -1327,12 +1801,12 @@ export function apply(ctx, config = {}) {
       if (args.name) { const topic = text(String(args.name).replace(/^〔[^〕]*〕/u, ''), 100); name = uniqueSessionName(rec.workspaceId, titleTyped(roleOf(rec).label, topic), id); rec.name = name; const rt = runtime.get(id); if (rt) refreshPrompt(rt.agent, rec); const ag = ctx.agents.get(id); if (ag) try { ctx.sessionTitle.rename(ag.session, name) } catch { /* optional */ } }
       rec.updatedAt = now(); save(); audit('rename-session', id + ' ' + name); return { ok: true, sessionId: id, name, locked: !!rec.locked }
     }
-    throw new Error('未知管理动作；可用：message / retry / cancel / accept / reject / rename')
+    throw new Error('未知管理动作；可用：message / retry / cancel / accept / reject / requireReview / rename')
   }
 
   // v0.4: controlled, read-only inspection of sealed deliveries. Never accepts arbitrary paths.
   function withinRoot(child, root) { const rel = path.relative(root, child); return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) }
-  function selectInspectArtifact(task, args) {
+  function selectInspectArtifact(task, args, opts = {}) {
     const list = Array.isArray(task.delivery && task.delivery.artifacts) ? task.delivery.artifacts : []
     if (!list.length) throw new Error('该交付没有声明可只读核对的本地产物；请根据摘要、自测证据与风险验收，或退回补充产物。')
     let index
@@ -1351,7 +1825,7 @@ export function apply(ctx, config = {}) {
     const lexical = path.resolve(root, entry)
     if (!withinRoot(lexical, root)) throw new Error('产物条目必须是此角色工作区根目录内的文件，不能越出工作区。')
     let real
-    try { real = fs.realpathSync(lexical) } catch { throw new Error('声明的产物不存在或不可访问。') }
+    try { real = fs.realpathSync(lexical) } catch { if (opts.allowMissing) return { index, entry, root, path: lexical, missing: true }; throw new Error('声明的产物不存在或不可访问。') }
     if (!withinRoot(real, root)) throw new Error('产物实际指向工作区之外，已拒绝核对。')
     return { index, entry, root, path: real }
   }
@@ -1362,10 +1836,25 @@ export function apply(ctx, config = {}) {
     if (!ownsTask(caller, task)) throw new Error('任务不存在或不属于你的项目。')
     if (task.status !== 'submitted' || task.submissionPending || !task.sealedAt || !task.delivery) throw new Error('只能核对已收妥并封存、等待验收的交付。')
     const action = String(args.action || '')
-    if (!['stat', 'read', 'hash'].includes(action)) throw new Error('只读核对仅支持 stat / read / hash。')
-    const selected = selectInspectArtifact(task, args)
+    if (!['stat', 'read', 'hash', 'manifest'].includes(action)) throw new Error('只读核对仅支持 stat / read / hash / manifest。')
+    // v0.5: always show the sealed manifest next to the current file state (same / changed / missing).
+    if (action === 'manifest') {
+      const v = verifyArtifactManifest(task)
+      return { ok: true, taskId: task.id, action, manifest: task.artifactManifest ? clone(task.artifactManifest) : null, compare: v.ok ? 'same' : 'changed', failures: v.failures, notChecked: v.notChecked }
+    }
+    const selected = selectInspectArtifact(task, args, { allowMissing: true })
+    const sealed = task.artifactManifest && Array.isArray(task.artifactManifest.entries) ? task.artifactManifest.entries[selected.index] : undefined
+    const cur = manifestEntryFor(task, selected.index, selected.entry)
+    let compare = 'not-checked'
+    if (sealed && (sealed.kind === 'file' || sealed.kind === 'directory')) {
+      if (!cur.exists) compare = 'missing'
+      else if (sealed.kind === 'file' && (cur.kind !== 'file' || cur.size !== sealed.size || cur.sha256 !== sealed.sha256)) compare = 'changed'
+      else if (sealed.kind === 'directory' && cur.kind !== 'directory') compare = 'changed'
+      else compare = 'same'
+    }
+    const base = { ok: true, taskId: task.id, action, artifact: selected.entry, artifactIndex: selected.index, sealed: sealed ? clone(sealed) : null, current: { exists: cur.exists, kind: cur.kind, size: cur.size, sha256: cur.sha256 || null }, compare }
+    if (selected.missing || !cur.exists) return Object.assign(base, { compare: 'missing', exists: false, size: 0, totalBytes: 0 })
     const st = await fs.promises.stat(selected.path)
-    const base = { ok: true, taskId: task.id, action, artifact: selected.entry, artifactIndex: selected.index }
     if (action === 'stat') return { ...base, kind: st.isFile() ? 'file' : st.isDirectory() ? 'directory' : 'other', size: st.size, modifiedAt: new Date(st.mtimeMs).toISOString() }
     if (!st.isFile()) throw new Error('只能读取或校验普通文件；目录仅支持 stat。')
     if (action === 'hash') {
@@ -1422,7 +1911,20 @@ export function apply(ctx, config = {}) {
   }
 
   function compactTask(t) {
-    return { id: t.id, projectId: t.projectId || null, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, retries: t.retries || 0, updatedAt: t.updatedAt, dependsOn: t.dependsOn || [], waitingFor: (t.waitingFor || []).filter((id) => state.tasks[id] && state.tasks[id].status !== 'completed'), sealed: !!t.sealedAt, submissionPending: !!t.submissionPending, sealedAt: t.sealedAt || null, submittedAt: t.submittedAt || null, completedAt: t.completedAt || null, activity: { lastActivityAt: t.lastActivityAt || null, timeoutNotifiedAt: t.timeoutNotifiedAt || null, inactivityTimeoutMs: state.config.inactivityTimeoutMs }, ...(t.lastProgress ? { lastProgress: String(t.lastProgress).slice(0, 320) } : {}), ...(t.error ? { error: String(t.error).slice(0, 500) } : {}), ...(t.blocker ? { blocker: String(t.blocker).slice(0, 1000) } : {}), ...(t.review ? { review: { verdict: t.review.verdict || t.review.decision || '', note: String(t.review.note || '').slice(0, 1800), by: t.review.by || '', at: t.review.at || null } } : {}), ...(t.status === 'submitted' && t.sealedAt && t.delivery ? { delivery: { summary: t.delivery.summary.slice(0, 1800), artifacts: t.delivery.artifacts.slice(0, 12), verification: t.delivery.verification.slice(0, 600), risks: t.delivery.risks.slice(0, 500) } } : {}) }
+    const project = state.projects[t.projectId]
+    const man = t.artifactManifest && Array.isArray(t.artifactManifest.entries) ? t.artifactManifest.entries : undefined
+    return {
+      id: t.id, projectId: t.projectId, projectTitle: project ? project.title : undefined, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, sessionId: t.sessionId, retries: t.retries || 0, updatedAt: t.updatedAt,
+      dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn : [], waitingFor: t.waitingFor ? t.waitingFor.filter((id) => !state.tasks[id] || state.tasks[id].status !== 'completed') : [], queueReason: t.queueReason,
+      sealed: !!t.sealedAt, submissionPending: !!t.submissionPending, sealedAt: t.sealedAt, submittedAt: t.submittedAt, completedAt: t.completedAt,
+      interruptedAt: t.interruptedAt, interruptedFrom: t.interruptedFrom, interruptReason: t.interruptReason, lostBlocked: t.lostBlocked, risk: t.risk || null, reviewOf: t.reviewOf || null,
+      activity: { lastActivityAt: t.lastActivityAt, timeoutNotifiedAt: t.timeoutNotifiedAt, inactivityTimeoutMs: state.config.inactivityTimeoutMs },
+      lastProgress: t.lastProgress && t.lastProgress.slice(0, 320), error: t.error && t.error.slice(0, 500), blocker: t.blocker && t.blocker.slice(0, 1000),
+      review: t.review ? { verdict: t.review.verdict, note: t.review.note && t.review.note.slice(0, 1800), by: t.review.by, at: t.review.at } : undefined,
+      reviewSeals: Array.isArray(t.reviewSeals) && t.reviewSeals.length ? t.reviewSeals.map((r) => ({ verdict: r.verdict, reviewerName: r.reviewerName, reviewerSessionId: r.reviewerSessionId, at: r.at, summary: String(r.summary || '').slice(0, 600), forSubmissionAt: r.forSubmissionAt })) : undefined,
+      artifactManifest: man ? man.map((e) => ({ index: e.index, entry: e.entry, kind: e.kind, exists: e.exists, size: e.size, sha256: e.sha256 ? String(e.sha256).slice(0, 16) + '…' : undefined })) : undefined,
+      submitted: t.status === 'submitted' && t.delivery ? { delivery: { summary: t.delivery.summary.slice(0, 1800), artifacts: t.delivery.artifacts, verification: t.delivery.verification && t.delivery.verification.slice(0, 600), risks: t.delivery.risks && t.delivery.risks.slice(0, 500) } } : undefined,
+    }
   }
   function statusTool(caller) {
     syncNativeEntities()
@@ -1433,7 +1935,7 @@ export function apply(ctx, config = {}) {
       const tasks = Object.values(state.tasks).filter((t) => projectIds.has(t.projectId) && t.parentSessionId === caller).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map(compactTask)
       const allInbox = state.inbox.filter((m) => m.toSessionId === caller)
       const unread = allInbox.filter((m) => !m.readAt)
-      return clone({ role: 'project-lead', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)), tasks, inboxUnread: unread.length, inbox: (unread.length ? unread : allInbox).slice(-8).map((m) => ({ id: m.id, taskId: m.taskId, kind: m.kind, text: String(m.text).slice(0, 2400), createdAt: m.createdAt })), pendingPreferenceCandidates: state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)).slice(-8), preferencesConfirmed: state.entities.user.preferences, config: { maxParallel: state.config.maxParallel, maxRetries: state.config.maxRetries, inactivityTimeoutMs: state.config.inactivityTimeoutMs, deliveryRetryMs: state.config.deliveryRetryMs }, guidance: '只显示你负责的项目与任务摘要。先项目再派活；submitted/sealed 后可用 orch_inspect 只读核对声明产物，再 accept/reject；progress 不在这里堆积；完整日志按需下钻。' })
+      return clone({ role: 'project-lead', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, projects: own.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 30).map((p) => projectSummary(p)), tasks, inboxUnread: unread.length, inbox: (unread.length ? unread : allInbox).slice(-8).map((m) => ({ id: m.id, taskId: m.taskId, kind: m.kind, text: String(m.text).slice(0, 2400), createdAt: m.createdAt })), pendingPreferenceCandidates: state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)).slice(-8), preferencesConfirmed: state.entities.user.preferences, config: { maxParallel: state.config.maxParallel, maxRetries: state.config.maxRetries, inactivityTimeoutMs: state.config.inactivityTimeoutMs, deliveryRetryMs: state.config.deliveryRetryMs }, interruptedHint: 'interrupted=中断待确认：不会自动重跑，先只读核对后显式 retry(confirm:true)/重派/取消；queueReason 说明排队原因。', guidance: '只显示你负责的项目与任务摘要。先项目再派活；submitted/sealed 后可用 orch_inspect 只读核对声明产物，再 accept/reject；progress 不在这里堆积；完整日志按需下钻。' })
     }
     if (rec && rec.kind === 'worker') {
       const tasks = tasksFor(caller).slice(-8).map(compactTask)
@@ -1446,25 +1948,90 @@ export function apply(ctx, config = {}) {
   const str = (description) => ({ type: 'string', description })
   const en = (values, description) => ({ type: 'string', enum: values, description })
   function tool(n, description, parameters, execute) {
-    tools['orch_' + n] = { name: 'orch_' + n, description, parameters, output: { schema: { type: 'object' }, render(args, value) { return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] } }, execute }
+    const readOnly = n === 'inspect' || n === 'status'
+    const guarded = readOnly ? execute : async (args, exec) => {
+      if (writeBlocked) throw new Error('编排状态存储不可用，已停止写入：' + (fatalError || '写入保护已启用') + ' 请修复或恢复 state.json 后重启 DSH。')
+      return execute(args, exec)
+    }
+    tools['orch_' + n] = { name: 'orch_' + n, description, parameters, output: { schema: { type: 'object' }, render(args, value) { return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }] } }, execute: guarded }
   }
   tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态') }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
   tool('profile', '所有工作区/会话通用档案工具。get 查看自己的角色卡、私有记忆与状态；updateRole/resetRole 只改本会话角色卡；setMemory/deleteMemory、setState/deleteState 只改本会话私有档案（同名更新传 expectedRevision，冲突会拒绝）。rememberPreference 仅负责会话记录用户明确偏好，必须附用户原话 quote；observePreference 可记录猜测为候选，不能自行确认。共同规范不要写入私有档案。', schema({ action: en(['get', 'updateRole', 'resetRole', 'setMemory', 'deleteMemory', 'setState', 'deleteState', 'rememberPreference', 'observePreference'], '档案操作'), key: str('记忆/状态/偏好键'), value: str('值（精简、长期有用）'), expectedRevision: { type: 'number', description: '更新已有条目时的版本号，先读取避免覆盖' }, label: str('本会话职责短标签'), name: str('本会话角色名'), instructions: str('本会话职责与行为说明'), quote: str('用户明确说过的原话/明确指示，用于 confirmed 偏好'), scope: str('偏好作用域，如 global 或项目主题'), confidence: en(['low', 'medium', 'high'], '观察的置信度；候选仍待用户确认') }, ['action']), async (args, exec) => profileTool(exec.agent && exec.agent.id, args))
   tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
-  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' } }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
-  tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
+  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
+  tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地文件会在封存时记录 SHA-256，验收前变化或缺失将阻止验收' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
   const entrySchema = schema({ scope: en(['session', 'workspace'], '存储范围：session 私有，workspace 共享'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID') }, [])
   tool('memory', '共享记忆与角色经验治理。会话私有细节用 orch_memory(scope=session) 或 orch_profile；成员不能直接写工作区。长期可复用角色经验用 propose 提候选，由负责会话/用户审核晋升；成员只能列出自己会话的私有档案或所属角色工作区，负责会话只能看自己项目和角色模板相关候选。', entrySchema, async (args, exec) => memoryTool(exec.agent && exec.agent.id, args))
   tool('state', '读写记忆之外的动态状态（phase/summary/blocker/next）。成员/edit 仅本会话私有状态；负责会话可管理自己和本项目成员的私有状态；共享状态由用户或负责会话管理。条目上限120，同名更新建议带 expectedRevision。', entrySchema, async (args, exec) => editEntry(exec.agent && exec.agent.id, args.scope || 'session', 'stateEntries', args))
   tool('role', '项目负责会话管理持久角色模板（长生命周期职责），不是项目或会话角色卡。先列表复用；只有新的长期职责才新增；label 是稳定短标签、name 是角色名，不含任务名。可设置可选模型/思考档位覆盖；普通会话请用 orch_profile 改自己的角色卡。', schema({ action: en(['list', 'save'], '操作'), role: { type: 'object', properties: { id: str('可选角色 ID'), label: str('稳定职责标签，如 调研'), name: str('角色名，如 调研员；不要包含任务标题'), instructions: str('角色行为边界与汇报要求'), preset: str('可选 DSH Agent 预设'), clearPreset: { type: 'boolean' }, model: { type: 'object', properties: { provider: str('提供方'), model: str('模型 ID'), reasoningEffort: str('思考强度') }, additionalProperties: false } }, additionalProperties: false } }), async (args, exec) => { const caller = state.sessions[exec.agent && exec.agent.id]; if (!caller || caller.kind !== 'coordinator') throw new Error('只有项目负责会话可以管理角色模板'); if (args.action === 'list') return { ok: true, roles: clone(state.roles) }; return saveRole(args) })
-  tool('manage', '项目负责会话管理本次派工：message 给同一成员补充指示（可恢复待澄清/待补交付），retry 重新排队失败的旧任务，cancel 取消，accept 验收提交并标记完成，reject 写清原因打回给同一成员返工，rename 改名/锁定。accept/reject 只接受 submitted 状态；不要直接批准普通聊天回复。', schema({ action: en(['message', 'retry', 'cancel', 'accept', 'reject', 'rename'], '管理动作'), sessionId: str('目标成员会话 ID'), message: str('补充指示或返工要求'), taskId: str('目标任务 ID，验收/取消/重试必填'), note: str('accept/reject 的验收结论/返工原因'), name: str('新主题名'), lock: { type: 'boolean', description: '可选：锁定名称' } }, ['action']), async (args, exec) => manage(exec.agent && exec.agent.id, args))
+  tool('manage', '项目负责会话管理本次派工：message 给同一成员补充指示（可恢复待澄清/待补交付），retry 重新排队失败的旧任务，cancel 取消，accept 验收提交并标记完成，reject 写清原因打回给同一成员返工，rename 改名/锁定。accept/reject 只接受 submitted 状态；不要直接批准普通聊天回复。', schema({ action: en(['message', 'retry', 'cancel', 'accept', 'reject', 'requireReview', 'rename'], '管理动作'), sessionId: str('目标成员会话 ID'), message: str('补充指示或返工要求'), taskId: str('目标任务 ID，验收/取消/重试必填'), note: str('accept/reject 的验收结论/返工原因'), confirm: { type: 'boolean', description: 'retry 中断待确认（interrupted）任务时必须为 true，表示已确认可能重复副作用' }, name: str('新主题名'), lock: { type: 'boolean', description: '可选：锁定名称' } }, ['action']), async (args, exec) => manage(exec.agent && exec.agent.id, args))
   tool('status', '只读且按调用者裁剪：负责会话仅自己的项目、任务摘要、最近未读唤醒与待确认偏好；执行成员仅自己名下任务与私有档案；普通会话仅自己的通用档案。不返回其他项目或全量日志；进度细节留在执行会话，需要核对时再下钻。', schema({}), async (args, exec) => statusTool(exec.agent && exec.agent.id))
 
-  function getPublicState() {
-    try { syncNativeEntities(); mirrorEntities() } catch (e) { warn('entity snapshot failed', e && e.message || String(e)) }
+  // v0.5: lead waiting-state view. Derived from tasks owned by active managed coordinators in the current
+  // main workspace: waiting = has queued/running/waiting children; attention = submitted/blocked/needs_report/
+  // interrupted or lost-related work; idle = neither. Persisted (state.leadWait) so a restart never loses it.
+  function deriveLeadWait() {
+    const coordinators = []
+    const mainId = state.mainWorkspaceId
+    for (const rec of Object.values(state.sessions)) {
+      if (!rec || rec.kind !== 'coordinator' || rec.lost || rec.retiredAt) continue
+      if (mainId && rec.workspaceId !== mainId) continue
+      let awaiting = 0, attention = 0
+      const taskRefs = []; const projectIds = new Set()
+      for (const t of Object.values(state.tasks)) {
+        if (t.parentSessionId !== rec.id) continue
+        let bucket = ''
+        if (['queued', 'running', 'waiting'].includes(t.status)) bucket = 'awaiting'
+        else if (['submitted', 'blocked', 'needs_report', 'interrupted'].includes(t.status) || t.lostBlocked) bucket = 'attention'
+        if (!bucket) continue
+        if (t.projectId) projectIds.add(t.projectId)
+        if (bucket === 'awaiting') awaiting++; else attention++
+        taskRefs.push({ id: t.id, title: t.title, status: t.status, bucket, projectId: t.projectId || null, sessionId: t.sessionId, queueReason: t.queueReason || undefined })
+      }
+      const st = attention > 0 ? 'attention' : awaiting > 0 ? 'waiting' : 'idle'
+      const projects = [...projectIds].map((id) => { const p = state.projects[id]; return { id, title: p ? p.title : id, status: p ? p.status : 'unknown' } })
+      coordinators.push({ sessionId: rec.id, name: rec.name, workspaceId: rec.workspaceId, state: st, awaiting, attention, tasks: taskRefs, projects })
+    }
+    const waitingLeads = coordinators.filter((c) => c.state !== 'idle').length
+    return { version: 1, at: now(), mainWorkspaceId: mainId, coordinators, waitingLeads, awaitingLeads: coordinators.filter((c) => c.state === 'waiting').length, attentionLeads: coordinators.filter((c) => c.state === 'attention').length }
+  }
+  function refreshLeadWait() {
+    const lw = deriveLeadWait()
+    const prev = state.leadWait
+    const changed = !prev || prev.mainWorkspaceId !== lw.mainWorkspaceId || prev.waitingLeads !== lw.waitingLeads || JSON.stringify(prev.coordinators) !== JSON.stringify(lw.coordinators)
+    state.leadWait = lw
+    if (changed) save()
+    return lw
+  }
+  function runtimeBlock() {
     const live = []
     for (const rec of Object.values(state.sessions)) { try { const a = ctx.agents.get(rec.id); if (a) live.push(rec.id) } catch { /* ignore */ } }
-    return { ok: true, data: Object.assign(clone(state), { profiles: clone(state.entities), runtime: { liveSessions: live, legacySessions: state.legacySessionIds.filter((sid) => !state.sessions[sid]).map((sid) => ({ id: sid, title: nativeSessionTitle(sid), workspaceId: state.mainWorkspaceId })), storageDir: dataDir, nativeWorkspaces: nativeWorkspaces().map((w) => ({ id: w.id, title: w.title || w.id, path: w.path || '', sessionCount: (w.sessionIds || []).length })), main: mainNative() ? { id: state.mainWorkspaceId, title: mainNative().title || state.workspaces[state.mainWorkspaceId].name, path: mainNative().path || '' } : null, workersRoot: state.mainWorkspaceId && mainNative() ? path.join(mainNative().path || '', '.orchestrator', workersRootName) : null, options: clone(options) } }) }
+    return { liveSessions: live, legacySessions: state.legacySessionIds.filter((sid) => !state.sessions[sid]).map((sid) => ({ id: sid, title: nativeSessionTitle(sid), workspaceId: state.mainWorkspaceId })), storageDir: dataDir, nativeWorkspaces: nativeWorkspaces().map((w) => ({ id: w.id, title: w.title || w.id, path: w.path || '', sessionCount: (w.sessionIds || []).length })), main: mainNative() ? { id: state.mainWorkspaceId, title: mainNative().title || state.workspaces[state.mainWorkspaceId].name, path: mainNative().path || '' } : null, workersRoot: state.mainWorkspaceId && mainNative() ? path.join(mainNative().path || '', '.orchestrator', workersRootName) : null, options: clone(options) }
+  }
+  // Lightweight summary for frequent UI polling (never the full task/inbox/audit/entity state).
+  function getSummary() {
+    try { refreshLeadWait() } catch (e) { warn('leadWait failed', e && e.message || String(e)) }
+    const tasks = Object.values(state.tasks)
+    const statusCounts = {}
+    for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
+    const sessions = {}
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt }
+    const workspaces = {}
+    for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked }
+    const projects = {}
+    for (const p of Object.values(state.projects)) projects[p.id] = projectSummary(p)
+    const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
+    return { ok: true, data: {
+      version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
+      config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
+      workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
+      leadWait: clone(state.leadWait), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
+    } }
+  }
+  function getPublicState() {
+    try { syncNativeEntities(); mirrorEntities() } catch (e) { warn('entity snapshot failed', e && e.message || String(e)) }
+    try { refreshLeadWait() } catch (e) { warn('leadWait failed', e && e.message || String(e)) }
+    return { ok: true, data: Object.assign(clone(state), { profiles: clone(state.entities), runtime: runtimeBlock(), storage: { dataDir, writeBlocked, fatalError } }) }
   }
 
   function normalizedPreferences(input) {
@@ -1505,11 +2072,17 @@ export function apply(ctx, config = {}) {
   }
   async function userAction(body) {
     const action = String(body.action || '')
+    if (writeBlocked) throw new Error('编排状态存储不可用，已停止写入：' + (fatalError || '写入保护已启用') + ' 请修复或恢复 state.json 后重启 DSH。')
     if (action === 'refreshOptions') { await refreshOptions(true); return getPublicState() }
     if (action === 'promoteLegacySession') { promoteLegacySession(String(body.sessionId || '')); return getPublicState() }
     if (action === 'saveOnboarding' || action === 'updatePreferences') { return savePreferences(body.preference || body, action) }
-    if (action === 'setMain') { if (!body.workspaceId) throw new Error('缺少 workspaceId'); return setMain(String(body.workspaceId)) }
-    if (action === 'clearMain') { clearMain('user'); return getPublicState() }
+    if (action === 'setMain') { if (!body.workspaceId) throw new Error('缺少 workspaceId'); return setMain(String(body.workspaceId), { handover: body.handover === true }) }
+    if (action === 'handoverMain') { if (!body.workspaceId) throw new Error('缺少 workspaceId'); return handoverMain(String(body.workspaceId), body.confirm === true, { toSessionId: body.toSessionId ? String(body.toSessionId) : undefined }) }
+    if (action === 'clearMain') { clearMain('user', { confirm: body.confirm === true }); return getPublicState() }
+    if (action === 'restoreSession') { await restoreSession(String(body.sessionId || '')); return getPublicState() }
+    if (action === 'retireSession') { retireSession(String(body.sessionId || '')); return getPublicState() }
+    if (action === 'requireReview') { await manage('user', { action: 'requireReview', taskId: body.taskId }); return getPublicState() }
+    reconcileNative()
     syncNativeEntities()
     if (['addPreference', 'confirmPreference', 'rejectPreference', 'removePreference'].includes(action)) {
       const id = String(body.id || body.preferenceId || '')
@@ -1548,7 +2121,7 @@ export function apply(ctx, config = {}) {
     if (action === 'deleteRole') { const id = String(body.roleId || ''); const r = state.roles[id]; if (!r) throw new Error('角色不存在'); if (r.builtin) throw new Error('内置角色不可删除'); if (Object.values(state.sessions).some((s) => s.roleRef === id)) throw new Error('角色正在被引用，请先把相关会话改为其他角色'); delete state.roles[id]; save(); audit('role-delete', id); return getPublicState() }
     if (action === 'promoteMemory' || action === 'rejectMemory' || action === 'revokeMemory') { memoryTool('user', { action: action === 'promoteMemory' ? 'promote' : action === 'rejectMemory' ? 'reject' : 'revoke', candidateId: body.candidateId, promotionId: body.promotionId, rationale: body.reason || body.rationale }, true); return getPublicState() }
     if (action === 'acceptTask' || action === 'rejectTask') { await manage('user', { action: action === 'acceptTask' ? 'accept' : 'reject', taskId: body.taskId, note: body.note || body.reason }); return getPublicState() }
-    if (action === 'retryTask') { await manage('user', { action: 'retry', taskId: body.taskId }); return getPublicState() }
+    if (action === 'retryTask') { await manage('user', { action: 'retry', taskId: body.taskId, confirm: body.confirm === true }); return getPublicState() }
     if (action === 'cancelTask') { await manage('user', { action: 'cancel', taskId: body.taskId }); return getPublicState() }
     if (action === 'sendMessage') {
       const id = String(body.sessionId || ''); const rec = state.sessions[id]; if (!rec || rec.kind === 'retired') throw new Error('目标会话不可用'); const msg = text(body.message, 20000)
@@ -1580,12 +2153,59 @@ export function apply(ctx, config = {}) {
     try { const body = await readJson(req); const data = await userAction(body); sendJson(res, 200, data) } catch (e) { sendJson(res, 400, { ok: false, error: e && e.message || String(e) }) }
   }
 
+  function qOf(req) { try { return new URL((req && req.url) || '/', 'http://localhost').searchParams } catch { return new URLSearchParams('') } }
+  function pageParams(q) { let offset = Number(q.get('offset') || 0); let limit = Number(q.get('limit') || 50); if (!Number.isInteger(offset) || offset < 0) offset = 0; if (!Number.isInteger(limit) || limit < 1) limit = 50; limit = Math.min(limit, 200); return { offset, limit } }
+  function tasksPage(req) {
+    const q = qOf(req); const { offset, limit } = pageParams(q)
+    const status = q.get('status') || ''; const projectId = q.get('projectId') || ''; const parent = q.get('parentSessionId') || ''
+    let list = Object.values(state.tasks)
+    if (status) list = list.filter((t) => status === 'unfinished' ? !['completed', 'cancelled', 'failed'].includes(t.status) : t.status === status)
+    if (projectId) list = list.filter((t) => t.projectId === projectId)
+    if (parent) list = list.filter((t) => t.parentSessionId === parent)
+    list.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    const total = list.length
+    return { ok: true, data: { tasks: list.slice(offset, offset + limit).map(compactTask), total, offset, limit } }
+  }
+  function taskDetail(req) {
+    const q = qOf(req); const task = state.tasks[q.get('id') || ''] || state.tasks[q.get('taskId') || '']
+    if (!task) throw new Error('任务不存在')
+    return { ok: true, data: { task: clone(task), compact: compactTask(task), project: task.projectId && state.projects[task.projectId] ? projectSummary(state.projects[task.projectId], true) : null } }
+  }
+  function inboxPage(req) {
+    const q = qOf(req); const { offset, limit } = pageParams(q)
+    const unreadOnly = q.get('unread') === '1' || q.get('unread') === 'true'
+    let list = state.inbox.slice().reverse()
+    if (unreadOnly) list = list.filter((m) => !m.readAt)
+    const total = list.length
+    return { ok: true, data: { inbox: list.slice(offset, offset + limit).map((m) => ({ id: m.id, fromSessionId: m.fromSessionId, toSessionId: m.toSessionId, taskId: m.taskId, kind: m.kind, text: String(m.text || '').slice(0, 4000), createdAt: m.createdAt, readAt: m.readAt, deliveredAt: m.deliveredAt, messageId: m.messageId, mode: m.mode, acknowledgedAt: m.acknowledgedAt, cancelledAt: m.cancelledAt, deliveryError: m.deliveryError, attempts: m.attempts || 0, taskTitle: m.taskId && state.tasks[m.taskId] ? state.tasks[m.taskId].title : undefined, toName: state.sessions[m.toSessionId] ? state.sessions[m.toSessionId].name : m.toSessionId })), total, offset, limit, unread: state.inbox.filter((m) => !m.readAt).length } }
+  }
+  function auditPage(req) {
+    const q = qOf(req); const { offset, limit } = pageParams(q)
+    const list = state.audit.slice().reverse()
+    return { ok: true, data: { audit: list.slice(offset, offset + limit), total: list.length, offset, limit } }
+  }
+  function pageHandler(kind) {
+    return async (req, res) => {
+      if (req.method && req.method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method_not_allowed' }, { Allow: 'GET' }); return }
+      if (!sameOrigin(req)) { sendJson(res, 403, { ok: false, error: 'origin_not_allowed' }); return }
+      try {
+        if (kind === 'summary') sendJson(res, 200, getSummary())
+        else if (kind === 'tasks') sendJson(res, 200, tasksPage(req))
+        else if (kind === 'task') sendJson(res, 200, taskDetail(req))
+        else if (kind === 'inbox') sendJson(res, 200, inboxPage(req))
+        else sendJson(res, 200, auditPage(req))
+      } catch (e) { sendJson(res, 400, { ok: false, error: e && e.message || String(e) }) }
+    }
+  }
+
   ctx.effect(() => {
     const server = ctx.get('webServer')
     if (!server || typeof server.register !== 'function') { warn('webServer unavailable'); return undefined }
-    const d1 = server.register({ kind: 'exact', path: BASE + 'state', auth: 'required', handler: route })
-    const d2 = server.register({ kind: 'exact', path: BASE + 'action', auth: 'required', handler: route })
-    return () => { try { if (d1) d1() } catch { /* already */ } try { if (d2) d2() } catch { /* already */ } }
+    const disposers = []
+    const reg = (path, handler) => { try { const d = server.register({ kind: 'exact', path: BASE + path, auth: 'required', handler }); if (typeof d === 'function') disposers.push(d) } catch (e) { warn('route register failed', path, e && e.message || String(e)) } }
+    reg('state', route); reg('action', route)
+    for (const k of ['summary', 'tasks', 'task', 'inbox', 'audit']) reg(k, pageHandler(k))
+    return () => { for (const d of disposers) { try { d() } catch { /* already */ } } }
   }, 'dsh-orchestrator:http')
   ctx.effect(() => {
     const disposers = []
@@ -1627,6 +2247,9 @@ export function apply(ctx, config = {}) {
             else configureAgent(ag, rec)
           }
         }
+        reconcileNative()
+        notifyInterrupted()
+        refreshLeadWait()
         await recoverRunningTasks()
         await kickScheduler()
         await deliverPending()
@@ -1641,6 +2264,7 @@ export function apply(ctx, config = {}) {
   }, 'dsh-orchestrator:runtime')
   ctx.effect(() => () => {
     stopped = true
+    try { if (interruptInFlight('plugin-unload')) notifyInterrupted() } catch (e) { warn('interrupt on unload failed', e && e.message || String(e)) }
     for (const [id, rt] of Array.from(runtime.entries())) {
       releaseScoped(id)
       // Only plugin-created/resumed handles are ours to dispose. Native-owned sessions
