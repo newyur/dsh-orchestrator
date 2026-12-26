@@ -480,8 +480,25 @@ export function apply(ctx, config = {}) {
   function seatsOf(wsId, roleKey) {
     return Object.values(state.sessions).filter((s) => s.kind === 'worker' && s.workspaceId === wsId && (!roleKey || s.roleRef === roleKey)).sort((a, b) => (a.seat || 1) - (b.seat || 1))
   }
+  // v0.6.1: a seat is occupied by ANY non-terminal task bound to its session; only
+  // completed / failed / cancelled release it. waiting (dependency / proposal), needs_report,
+  // submitted and interrupted must hold the seat too, otherwise a second task could be
+  // allocated to the same sessionId and share its long-lived context.
+  const SEAT_OCCUPYING_TASK = ['waiting', 'queued', 'running', 'blocked', 'needs_report', 'submitted', 'interrupted']
+  function activeTasksOf(sessionId) {
+    if (!sessionId) return []
+    return Object.values(state.tasks).filter((t) => t.sessionId === sessionId && SEAT_OCCUPYING_TASK.includes(t.status))
+  }
   function activeTaskOf(sessionId) {
-    return Object.values(state.tasks).find((t) => t.sessionId === sessionId && ['queued', 'running', 'blocked'].includes(t.status))
+    return activeTasksOf(sessionId)[0]
+  }
+  // v0.6.1: another non-terminal task already bound to the same session (seat use conflict).
+  function seatConflictOf(task) {
+    if (!task || !task.sessionId) return undefined
+    return Object.values(state.tasks).find((t) => t.id !== task.id && t.sessionId === task.sessionId && SEAT_OCCUPYING_TASK.includes(t.status))
+  }
+  function seatConflictHint(task, other) {
+    return '原席位 ' + (task.assigneeName || task.sessionId || '（无）') + ' 已被另一活跃任务占用（' + other.id + ' / ' + other.status + '：' + other.title + '）；同一会话不能同时承载两个任务。请等待该任务结束（completed/failed/cancelled）后再试，或取消本任务后用 orch_dispatch 重新派发到新的同项目同专长席位（省略 sessionId 自动新建）'
   }
   function sessionBusy(rec) {
     if (!rec) return true
@@ -594,7 +611,7 @@ export function apply(ctx, config = {}) {
     info('coordinator adopted', id, nativeWs.id)
   }
   // v0.5: an unfinished task or project must never be silently orphaned by switching/clearing the main workspace.
-  const UNFINISHED_TASK = ['waiting', 'queued', 'running', 'blocked', 'needs_report', 'submitted', 'interrupted']
+  const UNFINISHED_TASK = SEAT_OCCUPYING_TASK
   const TERMINAL_PROJECT = ['done', 'cancelled']
   function setOfUnfinished() {
     const tasks = Object.values(state.tasks).filter((t) => UNFINISHED_TASK.includes(t.status))
@@ -1086,6 +1103,16 @@ export function apply(ctx, config = {}) {
     }
     const recGate = state.sessions[task.sessionId]
     if (recGate && recGate.lost) { task.queueReason = '执行会话已失联，已隔离暂停'; return }
+    // v0.6.1: re-check right before start (covers manual retry, auto retry and every queued path):
+    // never start a task on a seat that another non-terminal task is still bound to.
+    const seatConflict = seatConflictOf(task)
+    if (seatConflict) {
+      const why = '席位占用冲突，未启动：' + seatConflictHint(task, seatConflict)
+      task.status = 'blocked'; task.blocker = why; task.queueReason = undefined; task.updatedAt = now()
+      updateParentSummary(task, 'seat-conflict-blocked'); save(); audit('task-seat-conflict', task.id + ' blocked by ' + seatConflict.id + ' ' + task.sessionId)
+      enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」(' + task.id + ') 未启动：' + why + '。')
+      return
+    }
     if (!modelPolicy()) { task.status = 'blocked'; task.blocker = '请先在调度台完成首次模型与预设偏好设置'; task.updatedAt = now(); save(); audit('task-awaiting-onboarding', task.id); return }
     const rec = state.sessions[task.sessionId]
     if (!rec) { retryOrFail(task, '执行会话已不存在'); return }
@@ -2253,6 +2280,8 @@ export function apply(ctx, config = {}) {
       if (task && ['blocked', 'needs_report'].includes(task.status)) {
         // Continue the SAME member and preserve its private context. The watcher starts only
         // after deliverPending queues this message, never against the idle old round.
+        const msgSeatConflict = seatConflictOf(task)
+        if (msgSeatConflict) throw new Error('不能恢复该任务：' + seatConflictHint(task, msgSeatConflict))
         const prior = task.status
         task.status = 'running'; task.blocker = undefined; task.needsReportAt = undefined; task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
         try { const current = await ensureLive(id); if (current) task.baselineSeq = current.session.seq } catch (e) { warn('resume report failed', id, e && e.message || String(e)) }
@@ -2265,6 +2294,8 @@ export function apply(ctx, config = {}) {
     if (action === 'retry') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
       if (['running', 'queued', 'waiting', 'submitted', 'completed'].includes(task.status)) throw new Error('任务正在执行、等待依赖、排队、待验收或已验收；返工请用 reject 保留同一成员上下文')
+      const retrySeatConflict = seatConflictOf(task)
+      if (retrySeatConflict) throw new Error('不能重试：' + seatConflictHint(task, retrySeatConflict))
       if (task.status === 'interrupted' && args.confirm !== true) throw new Error('任务处于「中断待确认」（可能重复副作用）：请先只读核对产物与会话记录，再显式 retry（必须带 confirm:true 确认接受可能重复执行），或 cancel / 用 orch_dispatch 重派')
       prepareRetry(task); save(); audit('task-manual-retry', task.id); if (task.status === 'queued') void kickScheduler(); return { ok: true, taskId: task.id, status: task.status, ...(task.waitingFor.length ? { waitingFor: task.waitingFor } : {}) }
     }
@@ -2287,6 +2318,9 @@ export function apply(ctx, config = {}) {
         task.status = 'completed'; task.completedAt = at; updateParentSummary(task, 'accepted'); save(); audit('task-accepted', task.id + ' by ' + caller); releaseDependents(task)
         return { ok: true, taskId: task.id, status: 'completed', verdict: 'accepted', review }
       }
+      // v0.6.1: rejecting resumes the same seat; refuse if another active task now holds it.
+      const rejSeatConflict = seatConflictOf(task)
+      if (rejSeatConflict) throw new Error('不能打回返工：' + seatConflictHint(task, rejSeatConflict))
       // Rejection returns to the SAME member, unlocks its tools, and keeps its private context.
       clearSubmission(task); task.status = 'running'; task.completedAt = undefined; task.lastProgress = '验收反馈：' + note.slice(0, 1000); task.updatedAt = at; task.lastActivityAt = at; task.timeoutNotifiedAt = undefined
       const agent = await ensureLive(task.sessionId); if (!agent) { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }

@@ -1,6 +1,6 @@
-# DSH Orchestrator · v0.6.0 项目权限、角色专长与项目记忆
+# DSH Orchestrator · v0.6.1 席位占用修复（v0.6.0 项目权限、角色专长与项目记忆）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.6.0**，在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.6.1**（在 0.6.0 之上修复席位占用语义，见第 10 节），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -145,7 +145,19 @@
 - 调度台不会自动删除磁盘文件或原生数据；取消调度只终止当前运行并保留会话、记忆、产物。
 - **停用或卸载**：从 profile `package.json` 的 `dsh.profile.bundles` 移除 `dsh-orchestrator`。热卸载会停止定时器、摘要轮询、撤下 HTTP 路由、槽位、上下文菜单与星标/徽标样式，并对运行时 Agent 释放工具限制、守卫与提示词；原生会话保留。状态不会自动删除。再启用时加入 bundles 并完整重启 Host 以加载新代码。
 
-## 10. 安装与回归测试
+## 10. v0.6.1 修复：非终态任务占用席位
+
+**缺陷（v0.6.0）**：席位占用判断 `activeTaskOf` 只把 `queued / running / blocked` 算作占用，`waiting`（依赖等待/专长提案等待）、`needs_report`、`submitted`、`interrupted` 都不在判断内。同项目同角色同专长已有任务处于 `waiting` 时，再次 `orch_dispatch` 可能把同一个 `sessionId` 分配给第二个任务，两个任务共用同一会话与长期上下文；显式指定这类席位也不会被拒绝。
+
+**修复（v0.6.1）**：
+
+- 席位占用集合统一为全部非终态任务：`waiting / queued / running / blocked / needs_report / submitted / interrupted`；只有 `completed / failed / cancelled` 才释放席位。`activeTaskOf`、`sessionBusy`、`allocateSeat`、显式 `sessionId` 校验与主工作区切换的未完成任务门槛共用同一集合。
+- 自动分配（`allocateSeat` 省略 `sessionId`）不会再复用被非终态任务占住的席位；该席位继续绑定原任务，依赖释放后 `waiting → queued → running` 仍沿用原席位与原成员上下文。
+- 启动前二次确认：`startTask` 在真正启动前再次调用席位冲突检查（覆盖手动 retry、自动 retry、依赖释放后重新排队等所有排队路径）。发现原席位被另一非终态任务占用时，任务置为 `blocked`，记录冲突任务与可操作提示（等待该任务结束，或取消本任务后用 `orch_dispatch` 重新派发到新的同项目同专长席位），并写入 `task-seat-conflict` 审计与负责人 `question` 通知；不会静默覆盖、不会共用会话启动。
+- `retry`、`message`（恢复 blocked/needs_report）、`reject`（打回返工）这些复用原席位继续执行的入口，也先做同样的席位冲突检查；冲突时拒绝并给出明确可操作提示。`failed / cancelled` 之后若要 retry：先确认原席位已无其他非终态任务；闲置则回到原席运行，被新任务占用则拒绝（可等待、或取消占用任务后再 retry、或取消本任务后重派到新席）。
+- 新增 `test-v061.mjs` 确定性回归测试（临时 dataDir / 模拟原生接口）：同项目同角色同专长已有任务 `waiting` 依赖时再 dispatch 必须新建席位且不共用 `sessionId`，两者各自完成并汇报；`submitted / needs_report / interrupted` 占席；`interrupted` 跨重启占席与确认 retry 回原席；`failed` 释放席位被新任务接替时 retry 原任务被拒绝、取消占用任务后 retry 成功；`startTask` 冲突守卫（持久化状态中出现"失败后又 queued 且原席被另一非终态任务占用"时拒绝启动、不产生 `task-start`、记录冲突审计与提示）。
+
+## 11. 安装与回归测试
 
 前置：Git、DSH `0.3.0-rc.4`、已配置模型。插件不额外依赖第三方 npm 包。
 
@@ -166,16 +178,18 @@ node test-v05.mjs
 node test-v05-client.mjs
 node test-v06.mjs
 node test-v06-client.mjs
+node test-v061.mjs
 ```
 
 测试全部使用临时状态/模拟原生接口，不接触真实 profile、真实业务数据或模型。当前回归结果：
 - `test-entity-base.mjs`：通过
 - `test-v03-integration.mjs`：**367 项断言**通过
-- `test-v04-protocol.mjs`：**371–373 项断言**通过（已按 v0.5 恢复语义适配；断言数随轮询次数略有浮动）
+- `test-v04-protocol.mjs`：**371–375 项断言**通过（已按 v0.5 恢复语义适配；断言数随轮询次数略有浮动）
 - `test-v05.mjs`：**847–855 项断言**通过（断言数随轮询次数略有浮动），覆盖损坏/备份恢复、中断不重跑、消息幂等与崩溃窗口、原生消失隔离/恢复/退役、切换拒绝与交接、项目状态门槛、轮转公平、封存产物篡改阻止验收、负责会话等待三态与 summary API
 - `test-v05-client.mjs`：**53 项断言**通过，覆盖摘要合并、徽标 CSS、负责会话状态面板渲染与导航、apply 注册与清理
 - `test-v06.mjs`：**511 项断言**通过，覆盖权限模式对应预设有回读、设置失败不派发、复用席切换访问模式、项目编辑与成员、专长版本/停用/默认保护/12 上限、席位项目与版本隔离、提案去重/拒绝不重复/批准创建并派发/未处理等待、项目与专长共享记忆隔离与候选可见性、v5→v6 迁移与会话冻结、summary 字段
 - `test-v06-client.mjs`：**23 项断言**通过，覆盖待确认提案卡片、角色与专长页禁用与原因、启用/停用 action、项目访问模式徽标与修改项目表单
+- `test-v061.mjs`：**346 项断言**通过（v0.6.1 新增），覆盖 waiting/submitted/needs_report/interrupted 占席、waiting 依赖释放后沿用原席运行并各自验收、失败席位被接替时 retry 拒绝与取消后 retry 成功、startTask 冲突守卫与审计/提示；对旧 0.6.0 代码运行该测试会在 waiting 席位显式分配处失败
 
 这些是确定性模拟的自动化测试，不等价于真实模型遵守提示词的概率或收费服务稳定性。真实宿主隔离验证另见验收记录（不接触真实业务数据）。
 
