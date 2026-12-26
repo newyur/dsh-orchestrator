@@ -504,6 +504,43 @@ export function apply(ctx, config = {}) {
       return false
     }
   }
+  function nativeSessionTitle(id) {
+    try { const agent = ctx.agents.get(id); const title = agent && agent.session && agent.session.header && agent.session.header.title; if (title) return String(title) } catch { /* offline */ }
+    try { const title = state.entities && state.entities.sessions && state.entities.sessions[id] && state.entities.sessions[id].title; if (title) return String(title) } catch { /* absent */ }
+    return String(id)
+  }
+  // Explicit, user-initiated conversion of one pre-existing conversation in the current main workspace.
+  // setMain deliberately leaves existing conversations native; without this escape hatch they could
+  // never participate in orchestration and looked like coordinators merely because the workspace had ★.
+  function promoteLegacySession(id) {
+    if (!state.mainWorkspaceId) throw new Error('请先设置唯一主工作区')
+    const native = getWorkspace(state.mainWorkspaceId)
+    if (!native) throw new Error('当前主工作区不存在')
+    const existing = state.sessions[id]
+    if (existing) {
+      if (existing.kind === 'coordinator' && existing.workspaceId === state.mainWorkspaceId) return existing
+      throw new Error('该会话已在编排台账中，不能重复纳管')
+    }
+    if (!(native.sessionIds || []).includes(id) || !state.legacySessionIds.includes(id)) throw new Error('只能纳管当前主工作区中待处理的已有会话')
+    const topic = nativeSessionTitle(id).replace(/^〔[^〕]*〕/u, '').trim() || '主工作区会话'
+    const agent = ctx.agents.get(id)
+    const preset = agent && agent.session && agent.session.header && agent.session.header.agentPreset
+    const at = now()
+    const name = uniqueSessionName(native.id, titleTyped('总控', topic))
+    const rec = { id, workspaceId: native.id, parentWorkspaceId: null, parentSessionId: null, kind: 'coordinator', roleRef: 'dispatcher', roleLabel: '总控', name, locked: false, agentPreset: preset || state.preferences.presets.coordinator || 'standard', memory: [], stateEntries: [], createdAt: at, updatedAt: at }
+    state.sessions[id] = rec
+    state.legacySessionIds = state.legacySessionIds.filter((sid) => sid !== id)
+    ensureEntitySessionRec(rec, native.id)
+    save()
+    audit('legacy-promoted', id + ' ' + name)
+    if (agent) {
+      configureAgent(agent, rec)
+      void prepareCoordinator(agent, rec)
+      try { ctx.sessionTitle.rename(agent.session, name) } catch (e) { warn('title rename failed', id, e && e.message || String(e)) }
+    }
+    info('legacy session promoted to coordinator', id, native.id)
+    return rec
+  }
   async function setMain(id) {
     const native = getWorkspace(id)
     if (!native) throw new Error('找不到这个工作区')
@@ -1402,7 +1439,7 @@ export function apply(ctx, config = {}) {
       const tasks = tasksFor(caller).slice(-8).map(compactTask)
       return clone({ role: 'member', sessionId: caller, name: rec.name, roleCard: { label: card.label, name: card.name }, tasks, currentTaskId: (runningTask(caller) || tasksFor(caller).reverse().find((t) => ['needs_report', 'blocked', 'submitted'].includes(t.status)) || {}).id || null, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], guidance: '完整过程保存于本会话；用 orch_report 向负责会话提交精简交付；result 仅待验收。' })
     }
-    return clone({ role: 'workspace-member', sessionId: caller, name: rec?.name || card.name, roleCard: { label: card.label, name: card.name }, workspaceId: state.entities.sessions[caller]?.workspaceId, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], preferencesConfirmed: state.entities.user.preferences, guidance: '这是通用工作区会话，不受项目派工状态机管理。用 orch_profile 管理本会话角色卡/私有记忆状态；用户明说才记长期偏好，猜测记候选。' })
+    return clone({ role: 'workspace-member', sessionId: caller, name: rec?.name || card.name, roleCard: { label: card.label, name: card.name }, workspaceId: state.entities.sessions[caller]?.workspaceId, ownMemory: state.entities.sessions[caller]?.memory || [], ownState: state.entities.sessions[caller]?.stateEntries || [], preferencesConfirmed: state.entities.user.preferences, legacyMainSession: state.legacySessionIds.includes(caller), guidance: state.legacySessionIds.includes(caller) ? '重要：这是主工作区中的已有普通会话（legacy），不是负责会话/总控，插件未对其施加调度身份或工具限制。不要声称已派发或按总控规则接管；如用户希望它负责协调，请让用户右键该会话选择“★ 纳为负责会话”，由用户显式转换。' : '这是通用工作区会话，不受项目派工状态机管理。用 orch_profile 管理本会话角色卡/私有记忆状态；用户明说才记长期偏好，猜测记候选。' })
   }
   const tools = {}
   const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
@@ -1427,7 +1464,7 @@ export function apply(ctx, config = {}) {
     try { syncNativeEntities(); mirrorEntities() } catch (e) { warn('entity snapshot failed', e && e.message || String(e)) }
     const live = []
     for (const rec of Object.values(state.sessions)) { try { const a = ctx.agents.get(rec.id); if (a) live.push(rec.id) } catch { /* ignore */ } }
-    return { ok: true, data: Object.assign(clone(state), { profiles: clone(state.entities), runtime: { liveSessions: live, storageDir: dataDir, nativeWorkspaces: nativeWorkspaces().map((w) => ({ id: w.id, title: w.title || w.id, path: w.path || '', sessionCount: (w.sessionIds || []).length })), main: mainNative() ? { id: state.mainWorkspaceId, title: mainNative().title || state.workspaces[state.mainWorkspaceId].name, path: mainNative().path || '' } : null, workersRoot: state.mainWorkspaceId && mainNative() ? path.join(mainNative().path || '', '.orchestrator', workersRootName) : null, options: clone(options) } }) }
+    return { ok: true, data: Object.assign(clone(state), { profiles: clone(state.entities), runtime: { liveSessions: live, legacySessions: state.legacySessionIds.filter((sid) => !state.sessions[sid]).map((sid) => ({ id: sid, title: nativeSessionTitle(sid), workspaceId: state.mainWorkspaceId })), storageDir: dataDir, nativeWorkspaces: nativeWorkspaces().map((w) => ({ id: w.id, title: w.title || w.id, path: w.path || '', sessionCount: (w.sessionIds || []).length })), main: mainNative() ? { id: state.mainWorkspaceId, title: mainNative().title || state.workspaces[state.mainWorkspaceId].name, path: mainNative().path || '' } : null, workersRoot: state.mainWorkspaceId && mainNative() ? path.join(mainNative().path || '', '.orchestrator', workersRootName) : null, options: clone(options) } }) }
   }
 
   function normalizedPreferences(input) {
@@ -1469,6 +1506,7 @@ export function apply(ctx, config = {}) {
   async function userAction(body) {
     const action = String(body.action || '')
     if (action === 'refreshOptions') { await refreshOptions(true); return getPublicState() }
+    if (action === 'promoteLegacySession') { promoteLegacySession(String(body.sessionId || '')); return getPublicState() }
     if (action === 'saveOnboarding' || action === 'updatePreferences') { return savePreferences(body.preference || body, action) }
     if (action === 'setMain') { if (!body.workspaceId) throw new Error('缺少 workspaceId'); return setMain(String(body.workspaceId)) }
     if (action === 'clearMain') { clearMain('user'); return getPublicState() }
@@ -1583,7 +1621,11 @@ export function apply(ctx, config = {}) {
           if (rec.kind === 'retired' || rec.kind === 'legacy') continue
           const rt = runtime.get(rec.id)
           if (rt && rt.agent && rt.agent.status === 'running' && !rt.watching) watchAgent(rec.id, rt.agent)
-          if (rt && !rt.restriction) { const ag = ctx.agents.get(rec.id); if (ag) { if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) void prepareCoordinator(ag, rec); else configureAgent(ag, rec) } }
+          const ag = ctx.agents.get(rec.id)
+          if (ag && (!rt || rt.agent !== ag || !rt.restriction)) {
+            if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) { if (!rt || rt.agent !== ag) configureAgent(ag, rec); void prepareCoordinator(ag, rec) }
+            else configureAgent(ag, rec)
+          }
         }
         await recoverRunningTasks()
         await kickScheduler()

@@ -1,6 +1,6 @@
 {
   "name": "dsh-orchestrator",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "通用工作区与会话档案底座：多项目负责会话、可靠事件唤醒、封存验收与只读核对、可选依赖、持久角色席位与用户偏好；可热卸载的 DSH Host+Client 插件",
   "type": "module",
