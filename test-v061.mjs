@@ -199,23 +199,24 @@ async function testG() {
     const p = await mkProject(world, coord, 'waiting占席项目')
     const t1 = await dispatchTask(world, coord, p.id, '前置任务')
     equal((await world.state()).tasks[t1.taskId].status, 'running', 'G: 前置任务运行中')
+    const fuBefore = t1.worker.followups.length
     const t2 = await queueTask(world, coord, p.id, '等待依赖任务', { dependsOn: [t1.taskId] })
     let st = await world.state()
     equal(st.tasks[t2.taskId].status, 'waiting', 'G: 依赖任务进入waiting')
-    ok(t2.sessionId !== t1.sessionId, 'G: 等待任务使用独立席位')
-    ok(t2.worker.followups.length === 0, 'G: waiting任务未收到派工')
-    // 显式指定 waiting 席位必须拒绝
-    await rejects(() => world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '占用等待席位', brief: 'b', roleRef: 'developer', sessionId: t2.sessionId }), /正在忙或等待确认/)
-    // 再派发新任务：waiting 席位必须保持被占用，自动分配新席位
-    const t3 = await dispatchTask(world, coord, p.id, '等待期间新任务')
+    // v1.1: 常驻成员——等待任务与原任务共用同一常驻席位，不另开新席
+    equal(t2.sessionId, t1.sessionId, 'G: waiting任务复用同一常驻成员席位')
+    equal(t1.worker.followups.length, fuBefore, 'G: waiting任务未收到派工')
+    // v1.1: 显式指定同负责人同专长的常驻成员允许；该常驻席正忙/等待时新任务排队，不并行
+    const texp = await world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '指定常驻席新任务', brief: 'b', roleRef: 'developer', sessionId: t2.sessionId })
+    { const se = await world.state(); equal(se.tasks[texp.taskId].sessionId, t2.sessionId, 'G: explicit resident seat accepted'); equal(se.tasks[texp.taskId].status, 'queued', 'G: explicit busy seat queues'); await world.tool('orch_manage', coord.id, { action: 'cancel', taskId: texp.taskId }) }
+    // 再派发新任务：同一常驻成员忙时排队等待，不自动扩容
+    const t3 = await queueTask(world, coord, p.id, '等待期间新任务')
     st = await world.state()
-    ok(t3.sessionId !== t2.sessionId, 'G: 新任务未复用waiting席位')
-    ok(t3.sessionId !== t1.sessionId, 'G: 新任务未复用running席位')
-    equal(new Set([t1.sessionId, t2.sessionId, t3.sessionId]).size, 3, 'G: 三个任务三个席位')
+    equal(t3.sessionId, t1.sessionId, 'G: 新任务复用同一常驻成员席位')
+    equal(st.tasks[t3.taskId].status, 'queued', 'G: 新任务排队等待，不并行')
     equal(st.tasks[t2.taskId].sessionId, t2.sessionId, 'G: waiting任务席位绑定不变')
-    equal(st.tasks[t2.taskId].status, 'waiting', 'G: 新任务派发后依赖任务仍waiting')
-    equal(st.tasks[t3.taskId].status, 'running', 'G: 新任务正常运行')
-    // 释放依赖：t1 完成 -> t2 自动排队启动，且沿用原席位
+    equal(new Set([t1.sessionId, t2.sessionId, t3.sessionId]).size, 1, 'G: 三个任务同一常驻席位')
+    // 释放依赖：t1 完成 -> t2 自动启动（同席），t3 仍排队
     await finishAndAccept(world, coord, t1.sessionId, t1.taskId, '前置完成')
     equal((await world.state()).tasks[t1.taskId].status, 'completed', 'G: 前置任务已完成')
     await until(async () => { const s = await world.state(); return ['queued', 'running'].includes(s.tasks[t2.taskId].status) || s.tasks[t2.taskId]._seenQueued }, 'G: 依赖任务被释放')
@@ -223,20 +224,23 @@ async function testG() {
     await until(async () => (await world.state()).tasks[t2.taskId].status === 'running', 'G: waiting任务在原席运行')
     st = await world.state()
     equal(st.tasks[t2.taskId].sessionId, t2.sessionId, 'G: waiting转running席位不变')
-    // 两者各自正确执行和汇报
+    equal(st.tasks[t3.taskId].status, 'queued', 'G: 同一成员运行中，t3继续排队')
     await finishAndAccept(world, coord, t2.sessionId, t2.taskId, '依赖任务完成')
+    await until(async () => { const s = await world.state(); return ['queued', 'running'].includes(s.tasks[t3.taskId].status) }, 'G: t3被释放')
+    await ackOn(world, t3.sessionId, t3.taskId)
+    await until(async () => (await world.state()).tasks[t3.taskId].status === 'running', 'G: t3在同席运行')
     await finishAndAccept(world, coord, t3.sessionId, t3.taskId, '并行任务完成')
     st = await world.state()
     equal(st.tasks[t2.taskId].status, 'completed', 'G: 依赖任务completed')
     equal(st.tasks[t3.taskId].status, 'completed', 'G: 并行任务completed')
     ok(world.agents.get(t2.sessionId).followups.length >= 1, 'G: t2 worker收到派工')
     ok(world.agents.get(t3.sessionId).followups.length >= 1, 'G: t3 worker收到派工')
-    ok(t2.sessionId !== t3.sessionId, 'G: 两任务最终会话不共用')
+    equal(t2.sessionId, t3.sessionId, 'G: 三任务同一常驻成员串行执行')
   } finally { world.unload() }
   console.log('test G waiting seat occupancy ok')
 }
 
-// 测试 H：submitted 状态占席
+// 测试 H：submitted 期间常驻成员不扩容——新任务排队，验收后同席接续
 async function testH() {
   const { world, coord } = await freshWorld('h')
   try {
@@ -246,26 +250,27 @@ async function testH() {
     await finishTask(world, coord, t1.worker, t1.taskId, '提交结果')
     let st = await world.state()
     equal(st.tasks[t1.taskId].status, 'submitted', 'H: 任务submitted')
-    await rejects(() => world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '占用待验收席位', brief: 'b', roleRef: 'developer', sessionId: t1.sessionId }), /正在忙或等待确认/)
-    const t2 = await dispatchTask(world, coord, p.id, '待验收期间新任务')
+    // v1.1：显式指定同一常驻成员被接受；新任务排队，不另开席、不并行
+    const texp = await world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '占用待验收席位', brief: 'b', roleRef: 'developer', sessionId: t1.sessionId })
+    { const se = await world.state(); equal(se.tasks[texp.taskId].sessionId, t1.sessionId, 'H: 显式指定常驻席复用同一成员'); equal(se.tasks[texp.taskId].status, 'queued', 'H: submitted期间新任务排队'); await world.tool('orch_manage', coord.id, { action: 'cancel', taskId: texp.taskId }) }
+    const t2 = await queueTask(world, coord, p.id, '待验收期间新任务')
     st = await world.state()
-    ok(t2.sessionId !== t1.sessionId, 'H: submitted席位未被复用')
-    equal(st.tasks[t2.taskId].status, 'running', 'H: 新任务正常运行')
-    // 验收释放席位后，空席可复用
+    equal(t2.sessionId, t1.sessionId, 'H: submitted期间自动派发复用同一常驻成员')
+    equal(st.tasks[t2.taskId].status, 'queued', 'H: submitted期间新任务排队，不并行')
+    // 验收释放席位后，t2 在同一常驻席自动开始
     const ws = st.workspaces[st.tasks[t1.taskId].workspaceId]
     if (ws && ws.diskPath) { fs.mkdirSync(ws.diskPath, { recursive: true }); fs.writeFileSync(path.join(ws.diskPath, 'artifact.txt'), 'done-' + t1.taskId) }
     const acc = await world.tool('orch_manage', coord.id, { action: 'accept', taskId: t1.taskId })
     equal(acc.status, 'completed', 'H: t1验收完成')
-    const t3 = await dispatchTask(world, coord, p.id, '复用空闲原席的任务')
+    await ackOn(world, t2.sessionId, t2.taskId)
+    await until(async () => (await world.state()).tasks[t2.taskId].status === 'running', 'H: 验收后t2在同席运行')
     st = await world.state()
-    equal(t3.sessionId, t1.sessionId, 'H: 终态释放后空闲原席可复用')
-    equal(st.tasks[t3.taskId].status, 'running', 'H: 复用原席的任务运行中')
-    ok(t3.sessionId !== t2.sessionId, 'H: 复用席与并行席不同')
+    equal(st.tasks[t2.taskId].sessionId, t1.sessionId, 'H: t2仍为同一常驻成员')
   } finally { world.unload() }
   console.log('test H submitted seat occupancy ok')
 }
 
-// 测试 N：needs_report 状态占席
+// 测试 N：needs_report 期间常驻成员不扩容——新任务排队，不并行
 async function testN() {
   const { world, coord } = await freshWorld('nr')
   try {
@@ -274,17 +279,16 @@ async function testN() {
     const t1 = await dispatchTask(world, coord, p.id, '需补报告任务')
     t1.worker.completeTurn('普通回复，未汇报结果')
     await until(async () => (await world.state()).tasks[t1.taskId].status === 'needs_report', 'N: needs_report')
-    await rejects(() => world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '占用等报告席位', brief: 'b', roleRef: 'developer', sessionId: t1.sessionId }), /正在忙或等待确认/)
-    const t2 = await dispatchTask(world, coord, p.id, '等报告期间新任务')
+    const t2 = await queueTask(world, coord, p.id, '等报告期间新任务')
     const st = await world.state()
-    ok(t2.sessionId !== t1.sessionId, 'N: needs_report席位未被复用')
-    equal(st.tasks[t2.taskId].status, 'running', 'N: 新任务正常运行')
+    equal(t2.sessionId, t1.sessionId, 'N: needs_report期间新任务复用同一常驻成员')
+    equal(st.tasks[t2.taskId].status, 'queued', 'N: needs_report期间新任务排队，不并行')
     equal(st.tasks[t1.taskId].status, 'needs_report', 'N: t1状态保持')
   } finally { world.unload() }
   console.log('test N needs_report seat occupancy ok')
 }
 
-// 测试 I：interrupted 状态占席 + 确认retry仍在原席
+// 测试 I：interrupted 期间常驻成员不扩容；确认 retry 回到同一常驻席排队串行
 async function testI() {
   const { world, coord, dataDir } = await freshWorld('int')
   try {
@@ -295,64 +299,56 @@ async function testI() {
     world.unload(); await world.loadAt(dataDir)
     await until(() => world.registeredTools.has('orch_inspect'), 'I: reloaded')
     await until(async () => (await world.state()).tasks[t1.taskId].status === 'interrupted', 'I: running转interrupted')
-    await rejects(() => world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '占用中断席位', brief: 'b', roleRef: 'developer', sessionId: t1.sessionId }), /正在忙或等待确认/)
-    const t2 = await queueTask(world, coord, p.id, '重启后新任务')
-    ok(t2.sessionId !== t1.sessionId, 'I: interrupted席位未被复用')
-    await ackOn(world, t2.sessionId, t2.taskId)
-    await until(async () => (await world.state()).tasks[t2.taskId].status === 'running', 'I: 新任务运行中')
-    equal((await world.state()).tasks[t1.taskId].status, 'interrupted', 'I: t1仍interrupted')
-    // 确认 retry 回到原席位，和新任务并行不冲突
+    const d2 = await world.tool('orch_dispatch', coord.id, { projectId: p.id, title: '重启后新任务', brief: '完成任务并交付', roleRef: 'developer' })
+    const t2 = { sessionId: d2.sessionId, taskId: d2.taskId }
+    { const st2 = await world.state(); equal(t2.sessionId, t1.sessionId, 'I: interrupted期间新任务复用同一常驻成员'); equal(st2.tasks[t2.taskId].status, 'queued', 'I: interrupted占席时新任务排队') }
+    // 确认 retry 回原常驻席（同席排队等待，不并行）
     const rr = await world.tool('orch_manage', coord.id, { action: 'retry', taskId: t1.taskId, confirm: true })
     ok(['queued', 'running'].includes(rr.status), 'I: retry queued')
     await ackOn(world, t1.sessionId, t1.taskId)
-    await until(async () => (await world.state()).tasks[t1.taskId].status === 'running', 'I: retry任务运行中')
+    await until(async () => (await world.state()).tasks[t1.taskId].status === 'running', 'I: retry任务在同席运行')
     const st = await world.state()
-    equal(st.tasks[t1.taskId].sessionId, t1.sessionId, 'I: retry沿用原席位')
-    ok(st.tasks[t2.taskId].sessionId !== st.tasks[t1.taskId].sessionId, 'I: 两个活跃任务不共用会话')
+    equal(st.tasks[t1.taskId].sessionId, t1.sessionId, 'I: retry沿用原常驻成员')
+    equal(st.tasks[t2.taskId].status, 'queued', 'I: 同席有运行中任务，t2继续排队')
   } finally { world.unload() }
   console.log('test I interrupted seat occupancy ok')
 }
 
-// 测试 R：failed 后 seat 被新任务接替，retry 原任务必须拒绝；取消占席任务后可 retry
+// 测试 R：failed 释放后新任务接替同一常驻席；retry 原任务排队等待不并行，取消占席任务后同席继续
 async function testR() {
   const { world, coord } = await freshWorld('r')
   try {
     await seatCfg(world)
     const p = await mkProject(world, coord, 'retry竞态项目')
     const A = await dispatchTask(world, coord, p.id, '会失败的任务A')
-    const B = await dispatchTask(world, coord, p.id, '并行任务B')
-    ok(A.sessionId !== B.sessionId, 'R: A/B不同席位')
     A.worker.completeTurn('', { error: 'boom' })
     await until(async () => (await world.state()).tasks[A.taskId].status === 'failed', 'R: A失败')
-    // 失败释放席位 -> 新任务 C 自动复用该席
+    // 失败释放席位 -> 新任务 C 自动接替同一常驻席
     const C = await dispatchTask(world, coord, p.id, '接替席位的任务C')
     equal(C.sessionId, A.sessionId, 'R: failed释放的席位被新任务接替')
     let st = await world.state()
     equal(st.tasks[C.taskId].status, 'running', 'R: C运行中')
-    // retry A 必须被拒绝且有可操作提示
-    const err = await rejects(() => world.tool('orch_manage', coord.id, { action: 'retry', taskId: A.taskId, confirm: true }), /不能重试.*(占用|席位)/)
-    ok(/等待.*结束|orch_dispatch/.test(String(err.message)), 'R: 重试拒绝提示可操作: ' + err.message)
+    // v1.1：retry A 重新排队等待同席，不并行、不抢席
+    const rr0 = await world.tool('orch_manage', coord.id, { action: 'retry', taskId: A.taskId, confirm: true })
+    ok(['queued', 'running'].includes(rr0.status), 'R: retry A重新排队等待同席')
     st = await world.state()
-    equal(st.tasks[A.taskId].status, 'failed', 'R: 冲突时A保持failed')
+    equal(st.tasks[A.taskId].status, 'queued', 'R: 同席有运行中任务时A保持queued')
     equal(st.tasks[C.taskId].status, 'running', 'R: C未被影响')
-    // 取消 C 释放席位后，retry A 成功回到原席
+    // 取消 C 释放席位后，A 自动在同席运行
     const cc = await world.tool('orch_manage', coord.id, { action: 'cancel', taskId: C.taskId })
     equal(cc.status, 'cancelled', 'R: C取消')
-    // 模拟被取消任务的原轮次按 interrupted 收尾（真实宿主中取消会产生 turn/end interrupted）
     C.worker.completeTurn('', { interrupted: true })
     await until(async () => (await world.state()).tasks[C.taskId].status === 'cancelled', 'R: C取消收尾')
-    const rr = await world.tool('orch_manage', coord.id, { action: 'retry', taskId: A.taskId, confirm: true })
-    ok(['queued', 'running'].includes(rr.status), 'R: retry A重新排队')
     await ackOn(world, A.sessionId, A.taskId)
-    await until(async () => (await world.state()).tasks[A.taskId].status === 'running', 'R: A重新运行')
+    await until(async () => (await world.state()).tasks[A.taskId].status === 'running', 'R: A在同席重新运行')
     st = await world.state()
-    equal(st.tasks[A.taskId].sessionId, A.sessionId, 'R: A仍在原席位运行')
-    ok(st.tasks[A.taskId].status === 'running' && st.tasks[C.taskId].status === 'cancelled', 'R: A运行/C已取消，无共用')
+    equal(st.tasks[A.taskId].sessionId, A.sessionId, 'R: A仍在原常驻席运行')
+    ok(st.tasks[A.taskId].status === 'running' && st.tasks[C.taskId].status === 'cancelled', 'R: A运行/C已取消')
   } finally { world.unload() }
   console.log('test R retry race ok')
 }
 
-// 测试 J：startTask 守卫 —— 模拟旧失败任务被恢复成 queued 而席位已被另一非终态任务占用
+// 测试 J：同席有 interrupted 占用时，残留 queued 任务保持排队、不被启动（v1.1 串行语义）
 async function testJ() {
   const { world, coord, dataDir } = await freshWorld('j')
   try {
@@ -361,12 +357,11 @@ async function testJ() {
     const A = await dispatchTask(world, coord, p.id, '失败后残留queued')
     A.worker.completeTurn('', { error: 'boom' })
     await until(async () => (await world.state()).tasks[A.taskId].status === 'failed', 'J: A failed')
-    const C = await dispatchTask(world, coord, p.id, '占用原席的任务C')
-    equal(C.sessionId, A.sessionId, 'J: C复用失败释放的席位')
+    const C = await dispatchTask(world, coord, p.id, '占席的任务C')
+    equal(C.sessionId, A.sessionId, 'J: C复用同一常驻席')
     equal((await world.state()).tasks[C.taskId].status, 'running', 'J: C运行中')
     const startsBefore = (await world.state()).audit.filter(x => x.action === 'task-start' && x.detail && x.detail.includes(A.taskId)).length
     world.unload()
-    // 在持久化状态中把 A 改回 queued：模拟重启/竞态把失败任务重新排队，而原席已被 C(interrupted) 占用
     const stPath = path.join(dataDir, 'state.json')
     const raw = JSON.parse(fs.readFileSync(stPath, 'utf8'))
     const at = raw.tasks[A.taskId]
@@ -375,16 +370,15 @@ async function testJ() {
     await world.loadAt(dataDir)
     await until(() => world.registeredTools.has('orch_inspect'), 'J: reloaded')
     let st
-    await until(async () => { st = await world.state(); return st.tasks[A.taskId].status === 'blocked' && /席位占用冲突/.test(st.tasks[A.taskId].blocker || '') }, 'J: A被startTask守卫拦下')
+    await until(async () => { st = await world.state(); return st.tasks[C.taskId].status === 'interrupted' && st.tasks[A.taskId].status === 'queued' && st.tasks[A.taskId].queueReason }, 'J: reload后同席串行排队')
     st = await world.state()
+    equal(st.tasks[A.taskId].status, 'queued', 'J: 同席占用时A保持queued')
     equal(st.tasks[C.taskId].status, 'interrupted', 'J: C非终态占用')
-    ok(st.tasks[A.taskId].blocker.includes(C.taskId) && /orch_dispatch/.test(st.tasks[A.taskId].blocker), 'J: blocker指出冲突任务和可操作提示')
+    ok(/正忙|排队|同一成员|当前任务/.test(st.tasks[A.taskId].queueReason || ''), 'J: A给出排队原因: ' + st.tasks[A.taskId].queueReason)
     const startsAfter = st.audit.filter(x => x.action === 'task-start' && x.detail && x.detail.includes(A.taskId)).length
     equal(startsAfter, startsBefore, 'J: A未被启动（无task-start）')
-    ok(st.audit.some(x => x.action === 'task-seat-conflict' && x.detail && x.detail.includes(A.taskId) && x.detail.includes(C.taskId)), 'J: 冲突审计已记录')
-    ok(st.inbox.some(m => m.taskId === A.taskId && m.kind === 'question'), 'J: 冲突生成question提示')
   } finally { world.unload() }
-  console.log('test J startTask seat conflict guard ok')
+  console.log('test J same-seat queue guard ok')
 }
 
 try {

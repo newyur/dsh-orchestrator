@@ -151,7 +151,7 @@ try {
   await rejects(() => world.tool('orch_dispatch', 'coord-2', { projectId: p1.id, title: '越权', brief: '不应该派发', roleRef: 'developer' }), /不属于|找不到|无权|不存在|跨项目/)
   let d1 = await world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '支付回调', brief: '实现支付回调，写测试', roleRef: 'developer' })
   const t1id = d1.taskId; const w1id = d1.sessionId; const roleWs = d1.workspaceId
-  ok(roleWs && roleWs !== roleWsBefore.id, 'role gets a persisted workspace under main, not unrelated old folder'); ok(d1.assignee.startsWith('〔研发〕') && d1.seat === 1, 'role label + main seat')
+  ok(roleWs && roleWs !== roleWsBefore.id, 'role gets a persisted workspace under main, not unrelated old folder'); ok(d1.assignee.endsWith(' · 研发员') && d1.seat === 1, 'v1.1 resident member named after lead + specialty, seat 1')
   const w1 = await until(() => world.agents.get(w1id), 'worker1 created'); const roleDir = world.workspaces.get(roleWs)
   ok(roleDir && roleDir.path.startsWith(main.path + path.sep) && roleDir.sessionIds.includes(w1id), 'role workspace registered in native registry under main')
   await until(() => followups(w1).length === 1 && w1.status === 'running', 'worker1 receives assignment')
@@ -160,9 +160,9 @@ try {
 
   // 4. Separate role workspace per role, same role reuses an idle fixed seat / creates extra seats only when busy.
   let d2 = await world.tool('orch_dispatch', 'coord-2', { projectId: p2.id, title: '报表导出', brief: '实现导出', roleRef: 'developer' }); const t2id = d2.taskId; const w2id = d2.sessionId
-  equal(d2.workspaceId, roleWs, 'same role reuses persistent role workspace'); equal(d2.seat, 2, 'busy seat gets second seat'); ok(w2id !== w1id, 'different worker session'); const w2 = await until(() => world.agents.get(w2id), 'worker2 created'); await until(() => followups(w2).length === 1, 'worker2 assigned')
-  let d3 = await world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '支付对账', brief: '实现对账', roleRef: 'developer' }); const t3id = d3.taskId; const w3id = d3.sessionId; equal(d3.seat, 3, 'third parallel seat'); const w3 = await until(() => world.agents.get(w3id), 'worker3 created'); await until(() => followups(w3).length === 1, 'worker3 assigned')
-  await rejects(() => world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '重复占用', brief: 'x', roleRef: 'developer', sessionId: w2id }), /只能|自己|不属于|找不到|不存在|无权/)
+  equal(d2.workspaceId, roleWs, 'same role reuses persistent role workspace'); equal(d2.seat, 2, 'another lead has its own distinct resident seat in the shared role workspace'); ok(w2id !== w1id, 'different worker session'); const w2 = await until(() => world.agents.get(w2id), 'worker2 created'); await until(() => followups(w2).length === 1, 'worker2 assigned')
+  let d3 = await world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '支付对账', brief: '实现对账', roleRef: 'reviewer' }); const t3id = d3.taskId; const w3id = d3.sessionId; equal(d3.seat, 1, 'v1.1: another specialty gets its own resident member seat 1'); ok(w3id !== w1id, 'resident member of reviewer specialty is a distinct session'); const w3 = await until(() => world.agents.get(w3id), 'worker3 created'); await until(() => followups(w3).length === 1, 'worker3 assigned')
+  await rejects(() => world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '重复占用', brief: 'x', roleRef: 'developer', sessionId: w2id }), /只能|自己|不属于|找不到|不存在|无权|跨负责人|其他负责人/)
   let rws = (await world.tool('orch_role', 'coord-1', { action: 'list' })).roles; ok(rws && typeof rws === 'object' && rws.developer, 'role list includes developer')
   await rejects(() => world.tool('orch_role', w1id, { action: 'list' }), /只有项目负责/)
 
@@ -279,7 +279,7 @@ try {
   let rerunCancelled = await world.tool('orch_manage', 'coord-1', { action: 'retry', taskId: tcId }); equal(rerunCancelled.status, 'queued', 'explicit manual retry can restart a cancelled task')
 
   // Leave a started obligation across hot unload/restart.
-  let d6 = await world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '重启续跑验证', brief: '服务重启后仍由原成员继续并等待验收', roleRef: 'developer' }); const t6id = d6.taskId; const w6id = d6.sessionId; const w6 = world.agents.get(w6id)
+  let d6 = await world.tool('orch_dispatch', 'coord-1', { projectId: p1.id, title: '重启续跑验证', brief: '服务重启后仍由原成员继续并等待验收', roleRef: 'reviewer' }); const t6id = d6.taskId; const w6id = d6.sessionId; const w6 = world.agents.get(w6id)
   await until(() => followups(w6).some((x) => x.includes(t6id) && x.includes('请执行任务')) && w6.status === 'running', 'pre-restart task assigned')
   ok(st.runtime.liveSessions.includes(w1id) || !world.agents.has(w1id), 'live session bookkeeping available before unload')
 

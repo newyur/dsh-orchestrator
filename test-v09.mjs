@@ -161,6 +161,12 @@ async function finishTask(world,coord,worker,taskId,message='完成',extra={}){
   worker.completeTurn('已提交')
   await until(async()=>{const s=await world.state();return s.tasks[taskId].status==='submitted'&&s.tasks[taskId].sealedAt},'sealed '+taskId)
 }
+async function acceptTask(world,coord,t,msg){
+  const st=await world.state(); const ws=st.workspaces[t.workspaceId]
+  if(ws&&ws.diskPath){fs.mkdirSync(ws.diskPath,{recursive:true});fs.writeFileSync(path.join(ws.diskPath,'artifact.txt'),'done-v1')}
+  await finishTask(world,coord,t.worker,t.taskId,msg||'完成',{artifacts:['artifact.txt']})
+  return world.tool('orch_manage',coord.id,{action:'accept',taskId:t.taskId})
+}
 function nativeClaim(world,agent,target,id){
   const key=target==='next-step'?'pendingStep':'pendingTurn'
   agent[key]=agent[key]||[]
@@ -344,11 +350,11 @@ console.log('  ✓ deriveLeads 聚合/兼容')
 
   // 6) 终止：取消未结束任务、取消 running agent、保留历史与产物、不误伤其他项目/负责人
   const cT = (await world.action('createProjectForLead', { ownerSessionId: coord.id, title: '将终止项目', brief: 'b' })).created
-  const dT1 = await dispatchTask(world, coord, cT.projectId, '终止任务一')
-  const dT2 = await dispatchTask(world, coord, cT.projectId, '终止任务二')
-  dT1.worker.status = 'running'; dT2.worker.status = 'queued'
+  const dT1 = await dispatchTask(world, coord, cT.projectId, '终止任务一', { roleRef: 'executor' })
+  const dT2 = await queueTask(world, coord, cT.projectId, '终止任务二', { roleRef: 'executor' })
+  dT1.worker.status = 'running'
   const cO = (await world.action('createProjectForLead', { ownerSessionId: coord.id, title: '旁观项目', brief: 'b' })).created
-  const dO = await dispatchTask(world, coord, cO.projectId, '旁观任务')
+  const dO = await dispatchTask(world, coord, cO.projectId, '旁观任务', { roleRef: 'researcher' })
   dO.worker.status = 'running'
   const totalTasksBefore = Object.keys((await world.state()).tasks).length
   const rT = await world.action('terminateProject', { projectId: cT.projectId, reason: '需求取消' })

@@ -106,8 +106,8 @@ class MockAgent {
     }
   }
   cancel(cause) { this.cancels = this.cancels || []; this.cancels.push(cause) }
-  followup(message) { if (this.disposed) throw new Error('agent disposed'); this.followups.push(message); if (!this.pendingTurn) { this.pendingTurn=[]; this.pendingStep=[]; this.steerCalls=[]; } this.pendingTurn.push(message.id); this.world.emitInbox(this,'next-turn',0,[],[message]); this.status = 'running' }
-  steer(message) { if (this.disposed) throw new Error('agent disposed'); if (!this.pendingTurn) { this.pendingTurn=[]; this.pendingStep=[]; this.steerCalls=[]; } this.steerCalls.push(message); this.pendingStep.push(message.id); this.world.emitInbox(this,'next-step',0,[],[message]); }
+  followup(message) { if (this.disposed) throw new Error('agent disposed'); this.followups.push(message); if (!this.pendingTurn) { this.pendingTurn=[]; this.pendingStep=[]; this.steerCalls=[]; } this.pendingTurn.push(message.id); this.world.emitInbox(this,'next-turn',this.pendingTurn.length-1,[],[message]); this.status = 'running' }
+  steer(message) { if (this.disposed) throw new Error('agent disposed'); if (!this.pendingTurn) { this.pendingTurn=[]; this.pendingStep=[]; this.steerCalls=[]; } this.steerCalls.push(message); this.pendingStep.push(message.id); this.world.emitInbox(this,'next-step',this.pendingStep.length-1,[],[message]); }
   whenIdle() { if (this.status === 'idle') return Promise.resolve(); return new Promise((resolve) => this.waiters.push(resolve)) }
   completeTurn(text, opts = {}) {
     const s = this.session
@@ -219,7 +219,9 @@ async function test2(){
   await world.action('updateConfig',{maxParallel:4,maxRetries:3,inactivityTimeoutMs:600000,deliveryRetryMs:20})
   const p=await mkProject(world,coord,'中断待确认项目')
   const t=await dispatchTask(world,coord,p.id,'运行中任务')
-  const t2=await dispatchTask(world,coord,p.id,'第二个运行中任务')
+  const t2=await queueTask(world,coord,p.id,'第二个运行中任务')
+  equal(t2.sessionId, t.sessionId, 'v1.1: same lead+specialty reuses the single resident member; second task queues instead of cloning a seat')
+  { const s0=await world.state(); equal(s0.tasks[t2.taskId].status,'queued','second task queued behind busy resident member') }
   world.unload()
   world.load(dataDir)
   await until(()=>world.registeredTools.has('orch_inspect'),'t2 reloaded')
@@ -233,10 +235,10 @@ async function test2(){
   ok(/confirm:true/.test(notice.text),'notice explains explicit decision')
   await sleep(400)
   st=await world.state(); equal(st.tasks[t.taskId].status,'interrupted','no automatic re-run after several ticks')
-  equal(st.tasks[t2.taskId].status,'interrupted','second task stays interrupted')
+  equal(st.tasks[t2.taskId].status,'queued','queued task stays queued (never auto-started in parallel with resident member)')
   await rejects(()=>world.tool('orch_manage',coord.id,{action:'retry',taskId:t.taskId}),/confirm/)
   // explicit cancel of the second task: it must never run
-  let c=await world.tool('orch_manage',coord.id,{action:'cancel',taskId:t2.taskId}); equal(c.status,'cancelled','explicit cancel of interrupted task')
+  let c=await world.tool('orch_manage',coord.id,{action:'cancel',taskId:t2.taskId}); equal(c.status,'cancelled','explicit cancel of queued task')
   ok(!world.agents.get(t2.sessionId),'cancelled task never resumed')
   // explicit confirmed retry of the first task
   let rr=await world.tool('orch_manage',coord.id,{action:'retry',taskId:t.taskId,confirm:true}); equal(rr.status,'queued','confirmed retry requeues')
@@ -315,7 +317,7 @@ async function test3(){
   await world.action('updateConfig',{maxParallel:1,maxRetries:0,inactivityTimeoutMs:600000,deliveryRetryMs:20})
   const p=await mkProject(world,coord,'原生对账项目')
   const a=await dispatchTask(world,coord,p.id,'运行中任务')
-  const b=await queueTask(world,coord,p.id,'排队任务')
+  const b=await queueTask(world,coord,p.id,'排队任务',{roleRef:'researcher'})
   await until(async()=>(await world.state()).tasks[b.taskId].status==='queued','b queued')
   ok(b.sessionId!==a.sessionId,'queued second task uses its own seat')
   // rename the native coordinator title
@@ -486,14 +488,14 @@ async function test5(){
   const {world,coord}=await freshWorld('t5')
   await world.action('updateConfig',{maxParallel:2,maxRetries:0,inactivityTimeoutMs:600000,deliveryRetryMs:20})
   const pA=await mkProject(world,coord,'大项目A'); const pB=await mkProject(world,coord,'小项目B')
-  const a1=await dispatchTask(world,coord,pA.id,'A1'); const a2=await dispatchTask(world,coord,pA.id,'A2')
+  const a1=await dispatchTask(world,coord,pA.id,'A1'); const a2=await dispatchTask(world,coord,pA.id,'A2',{roleRef:'researcher'})
   equal((await world.state()).tasks[a1.taskId].status,'running','A1 running'); equal((await world.state()).tasks[a2.taskId].status,'running','A2 running (slots borrowed)')
-  const a3=await queueTask(world,coord,pA.id,'A3')
+  const a3=await queueTask(world,coord,pA.id,'A3',{roleRef:'researcher'})
   const b1=await queueTask(world,coord,pB.id,'B1')
   let st=await world.state()
   equal(st.tasks[a3.taskId].status,'queued','A3 queued'); equal(st.tasks[b1.taskId].status,'queued','B1 queued')
-  ok(/等待并发名额/.test(st.tasks[a3.taskId].queueReason||''),'queue reason shows concurrency wait: '+st.tasks[a3.taskId].queueReason)
-  ok(/等待并发名额/.test(st.tasks[b1.taskId].queueReason||''),'B1 queue reason: '+st.tasks[b1.taskId].queueReason)
+  ok(/等待并发名额|正忙/.test(st.tasks[a3.taskId].queueReason||''),'queue reason shows member busy / concurrency wait: '+st.tasks[a3.taskId].queueReason)
+  ok(/等待并发名额|正忙/.test(st.tasks[b1.taskId].queueReason||''),'B1 queue reason: '+st.tasks[b1.taskId].queueReason)
   // complete A1 -> the freed slot goes to project B (round-robin), not to A3
   await acceptTask(world,coord,a1)
   await until(async()=>{const s=await world.state();return s.tasks[b1.taskId].status==='running'},'B1 starts before A3')
@@ -648,20 +650,21 @@ async function test7(){
   sm=await summary(); c=sm.body.data.leadWait.coordinators[0]
   equal(c.state,'attention','lead attention with submitted delivery'); equal(c.attention,1,'attention 1')
   equal(sm.body.data.leadWait.attentionLeads,1,'attentionLeads 1')
-  // blocked -> attention
-  const b2=await queueTask(world,coord,p.id,'阻塞任务C')
-  const cworker=await until(()=>world.agents.get(b2.sessionId),'worker C live'); world.claim(cworker,'next-turn',(await until(async()=>inbox(await world.state(),m=>m.taskId===b2.taskId&&m.kind==='assigned'&&m.messageId)[0],'assigned C')).messageId)
-  await world.tool('orch_report',cworker.id,{kind:'blocked',message:'需要确认'})
-  sm=await summary(); c=sm.body.data.leadWait.coordinators[0]; equal(c.state,'attention','attention with blocked'); equal(c.attention,2,'attention counts blocked too')
-  // accept -> back to waiting (queued tasks remain)
+  // accept a -> back to waiting (queued tasks remain); v1.1: B starts on the same resident member
   const st=await world.state(); const ws=st.workspaces[a.workspaceId]; fs.mkdirSync(ws.diskPath,{recursive:true}); fs.writeFileSync(path.join(ws.diskPath,'artifact.txt'),'v1')
-  // a was sealed before file existed: tamper test not needed here; accept may fail on manifest (sealed exists false -> ok?)
   let res
   try{res=await world.tool('orch_manage',coord.id,{action:'accept',taskId:a.taskId})}catch(e){res={err:e.message}}
   ok(res.status==='completed'||/校验/.test(String(res.err)),'accept attempted')
   if(res.status!=='completed'){ // restore expect consistent: re-report flow
     throw new Error('t7 accept unexpectedly failed: '+JSON.stringify(res))
   }
+  // v1.1 常驻成员：排队中的 B 复用同一会话（与 A 同一 sessionId），轮到 B 时在该会话投递 assigned
+  await ackAssigned(world,a.worker,b.taskId)
+  // blocked -> attention：B 阻塞；C 继续排队不并行
+  const b2=await queueTask(world,coord,p.id,'阻塞任务C')
+  equal(b2.sessionId,a.sessionId,'C reuses the resident member session')
+  await world.tool('orch_report',a.worker.id,{kind:'blocked',message:'需要确认'})
+  sm=await summary(); c=sm.body.data.leadWait.coordinators[0]; equal(c.state,'attention','attention with blocked'); equal(c.attention,1,'attention counts blocked too')
   // cancel queued and blocked tasks -> idle
   await world.tool('orch_manage',coord.id,{action:'cancel',taskId:b.taskId})
   await world.tool('orch_manage',coord.id,{action:'cancel',taskId:b2.taskId})

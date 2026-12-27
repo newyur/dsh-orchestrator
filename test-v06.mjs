@@ -215,9 +215,11 @@ async function testA() {
   // switching back to full: in-flight t2 keeps workspace until next dispatch
   await world.action('updateProject', { projectId: p.id, project: { accessMode: 'full' } })
   equal(t2.worker.session.permission, 'workspace', 'in-flight session unaffected by mode edit')
-  // cross-project seat reuse refused
+  // v1.1: 同一负责人的常驻成员会话跨项目复用（显式 sessionId 也允许）；跨负责人仍由归属校验拒绝
   const p2 = await mkProject(world, coord, '另一项目')
-  await rejects(() => world.tool('orch_dispatch', coord.id, { projectId: p2.id, title: '跨项目', brief: 'b', roleRef: 'developer', sessionId: t2.sessionId }), /不能跨项目/)
+  const cp = await world.tool('orch_dispatch', coord.id, { projectId: p2.id, title: '跨项目复用', brief: 'b', roleRef: 'developer', sessionId: t2.sessionId })
+  ok(cp && cp.taskId, 'v1.1 same-lead explicit cross-project reuse accepted')
+  { const s = await world.state(); equal(s.tasks[cp.taskId].sessionId, t2.sessionId, 'cross-project task bound to same resident member'); equal(s.tasks[cp.taskId].status, 'queued', 'busy resident member queues the new task'); await world.tool('orch_manage', coord.id, { action: 'cancel', taskId: cp.taskId }) }
   // fail-closed: permission service unavailable
   const saved = world.services.permissionPresets
   world.services.permissionPresets = undefined
@@ -403,8 +405,9 @@ async function testC() {
   await world.action('enableSpecialty', { specialtyId: 'sp-v06-plugin' })
   st = await world.state()
   equal(st.specialties['sp-v06-plugin'].status, 'active', 'specialty re-enabled')
-  const t3 = await dispatchTask(world, coord, p.id, '重新启用任务', { specialtyRef: 'sp-v06-plugin' })
-  ok(t3.sessionId !== t2.sessionId && t3.sessionId !== t1.sessionId, 'third seat for reactivated specialty')
+  // v1.1: 常驻成员跨任务复用（同一 lead+专长+版本只一条）；忙时排队不扩容
+  const t3 = await queueTask(world, coord, p.id, '重新启用任务', { specialtyRef: 'sp-v06-plugin' })
+  { const s3 = await world.state(); equal(s3.tasks[t3.taskId].sessionId, t2.sessionId, 'reactivated specialty reuses resident member'); equal(s3.tasks[t3.taskId].status, 'queued', 'busy resident member queues task') }
   // 删除保护
   await actionFails(world, 'deleteSpecialty', { specialtyId: 'role-developer' }, /默认专长/)
   await actionFails(world, 'deleteSpecialty', { specialtyId: 'sp-v06-plugin' }, /引用/)
@@ -436,9 +439,10 @@ async function testD() {
   const { world, coord, main } = await freshWorld('d')
   await world.action('updateConfig', { maxParallel: 4, maxRetries: 0, inactivityTimeoutMs: 600000, deliveryRetryMs: 20 })
   const pA = await mkProject(world, coord, '记忆项目A')
-  const pB = await mkProject(world, coord, '记忆项目B')
   const coord2 = world.spawnNative('coord2-d'); main.attachSession(coord2.id)
   await until(async () => (await world.state()).sessions[coord2.id]?.kind === 'coordinator' && coord2.guards.length, 'coord2 coordinator')
+  // v1.1: 同一负责人同一专长只有一条常驻成员会话，两项目并发 worker 需分属两位负责人（同专长）
+  const pB = await mkProject(world, coord2, '记忆项目B')
   // 1) 项目级记忆：owner lead 读写
   const set1 = await world.tool('orch_memory', coord.id, { action: 'set', scope: 'project', projectId: pA.id, key: 'stack', value: '项目A用 Node 22' })
   equal(set1.scope, 'project', 'project memory scope')
@@ -454,7 +458,7 @@ async function testD() {
   ok((st.entities.projects[pB.id].memory || []).some((e) => e.key === 'userNote'), 'user can write project memory via editMemory')
   // 4) 两个项目的 worker：项目记忆各自隔离
   const tA = await dispatchTask(world, coord, pA.id, 'A项目任务')
-  const tB = await dispatchTask(world, coord, pB.id, 'B项目任务')
+  const tB = await dispatchTask(world, coord2, pB.id, 'B项目任务')
   const wA = tA.worker, wB = tB.worker
   const wListA = await world.tool('orch_memory', wA.id, { action: 'list', scope: 'project', projectId: pA.id })
   ok(wListA.entries.some((e) => e.key === 'stack'), 'worker reads own project memory')
@@ -573,7 +577,7 @@ async function testE() {
   const coord2 = w2.spawnNative('coord-e2'); main2.attachSession(coord2.id)
   await until(async () => (await w2.state()).sessions[coord2.id]?.kind === 'coordinator' && coord2.guards.length, 'migration coordinator')
   const p2 = (await w2.tool('orch_project', coord2.id, { action: 'create', title: '迁移后新项目', brief: 'b', acceptance: 'a' })).project
-  await rejects(() => w2.tool('orch_dispatch', coord2.id, { projectId: p2.id, title: '复用冻结席', brief: 'b', roleRef: 'developer', sessionId: 'session-orphan-e' }), /只能调用自己项目下属的空闲角色席位|冻结/)
+  await rejects(() => w2.tool('orch_dispatch', coord2.id, { projectId: p2.id, title: '复用冻结席', brief: 'b', roleRef: 'developer', sessionId: 'session-orphan-e' }), /只能调用自己项目下属的空闲角色席位|冻结|失联.*不能复用/)
   w2.unload()
   console.log('v06 testE migration ok (' + passed + ' assertions)')
 }

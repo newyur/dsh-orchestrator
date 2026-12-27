@@ -176,6 +176,8 @@ function normalize(raw) {
     r.nativeArchived = !!r.nativeArchived
   }
   if (!s.archivedLeadOverrides || typeof s.archivedLeadOverrides !== 'object' || Array.isArray(s.archivedLeadOverrides)) s.archivedLeadOverrides = {}
+  if (!Array.isArray(s.pendingResidentSeats)) s.pendingResidentSeats = []
+  if (!Array.isArray(s.pendingMemberRenames)) s.pendingMemberRenames = []
   s.version = STATE_VERSION
   return s
 }
@@ -306,7 +308,7 @@ export function deriveProjectSignal(p, allTasks, sessions, roles, questions, pro
   const dt = doneTasks[0]
   const latestDone = dt ? { taskId: dt.id, title: clipLine(dt.title, 80), assigneeName: dt.assigneeName || '', completedAt: dt.completedAt || dt.updatedAt || null } : null
   if (latestDone && latestDone.completedAt) bumpTime(latestDone.completedAt)
-  return { state, stateLabel: PROJECT_STATE_LABELS[state], waiting, team, owner, stuck, lastActivityAt, latestDone, activeCount: waiting.running + waiting.queued + waiting.dependency, openTaskCount: waiting.running + waiting.queued + waiting.dependency + waiting.review + waiting.owner + waiting.interrupt + waiting.lost + waiting.failed + waiting.question * 0 + waiting.proposal * 0 }
+    return { state, stateLabel: PROJECT_STATE_LABELS[state], waiting, team, owner, stuck, lastActivityAt, latestDone, activeCount: waiting.running + waiting.queued + waiting.dependency, openTaskCount: waiting.running + waiting.queued + waiting.dependency + waiting.review + waiting.owner + waiting.interrupt + waiting.lost + waiting.failed + waiting.question * 0 + waiting.proposal * 0 }
 }
 
 // ===== v0.9 负责人 → 专家团队 → 项目：组织视图轻量推导 =====
@@ -351,6 +353,27 @@ export function deriveLeads(input = {}) {
     const totals = { question: 0, proposal: 0, review: 0, owner: 0, running: 0, queued: 0, dependency: 0, interrupt: 0, lost: 0, failed: 0 }
     const expertMap = new Map()
     const projectsOut = []
+    // v1.1 单岗位常驻会话：成员 = 该负责人名下真实常驻成员会话（ownerLeadId 归属），一个岗位只有一条会话，跨项目复用。
+    const ownerLeadOf = (r) => r.ownerLeadId || (r.parentSessionId && sMap[r.parentSessionId] && sMap[r.parentSessionId].kind === 'coordinator' ? r.parentSessionId : null)
+    const resident = Object.values(sMap).filter((r) => r && r.kind === 'worker' && ownerLeadOf(r) === id && !r.retiredAt)
+    const activeStatusOf = (sid) => {
+      const active = (input.tasks || []).filter((t) => t && t.sessionId === sid && ['queued', 'waiting', 'running', 'blocked', 'needs_report', 'submitted', 'interrupted'].includes(t.status))
+      let best = null
+      for (const t of active) { const idx = EXPERT_STATE_ORDER.indexOf(t.status); if (idx >= 0 && (best === null || idx < EXPERT_STATE_ORDER.indexOf(best))) best = t.status }
+      return best
+    }
+    for (const r of resident) {
+      const spRef = r.specialtyRef || null
+      const sp = spRef ? (specialties[spRef] || null) : null
+      const rd = roles[(sp && sp.roleRef) || r.roleRef] || null
+      const label = (sp && sp.label) || (r.specialtySnapshot && r.specialtySnapshot.label) || r.roleLabel || (rd && (rd.label || rd.name)) || '成员'
+      const exDuty = (sp && sp.instructions) || (r.specialtySnapshot && r.specialtySnapshot.instructions) || (rd && rd.instructions) || ''
+      const key = id + ':' + (spRef || ('role:' + (r.roleRef || '') + ':' + r.name))
+      let st = activeStatusOf(r.id) || 'idle'
+      if (r.lost || r.frozen) st = 'lost'
+      expertMap.set(key, { key, leadId: id, sessionId: r.id, memberId: r.id, resident: true, specialtyRef: spRef, roleRef: (sp && sp.roleRef) || r.roleRef || null, label, name: r.name || (label + '成员'), duty: clipLine(exDuty, 120), dutyFull: String(exDuty || '').slice(0, 2000), state: st, stateLabel: TEAM_STATE_LABELS[st] || st, threads: [], projectIds: [], counts: { projects: 0, activeThreads: 0, tasks: 0, done: 0 }, lastActivityAt: r.lastUpdateAt || r.updatedAt || null, lost: !!r.lost, lostReason: r.lostReason || null })
+    }
+    const hasResidents = resident.length > 0
     let lastActivityAt = (rec && (rec.lastUpdateAt || rec.updatedAt)) || null
     for (const p of myProjects) {
       const w = p.waiting || {}
@@ -369,6 +392,7 @@ export function deriveLeads(input = {}) {
         const label = (sp && sp.label) || m.specialtyLabel || m.roleLabel || (rd && (rd.label || rd.name)) || '成员'
         let ex = expertMap.get(key)
         if (!ex) {
+          if (hasResidents) continue
           const exDuty = (sp && sp.instructions) || (rd && rd.instructions) || ''
           ex = { key, leadId: id, specialtyRef: spRef, roleRef: (sp && sp.roleRef) || m.roleRef || null, label, name: /专家$/.test(label) ? label : (label + '专家'), duty: clipLine(exDuty, 120), dutyFull: String(exDuty || '').slice(0, 2000), state: 'idle', stateLabel: TEAM_STATE_LABELS.idle, threads: [], projectIds: [], counts: { projects: 0, activeThreads: 0, tasks: 0, done: 0 }, lastActivityAt: null }
           expertMap.set(key, ex)
@@ -389,6 +413,13 @@ export function deriveLeads(input = {}) {
     for (const ex of experts) {
       ex.counts.projects = ex.projectIds.length
       ex.counts.activeThreads = ex.threads.filter((t) => t.state !== 'idle').length
+      if (ex.resident) {
+        const mine = (input.tasks || []).filter((t) => t && t.sessionId === ex.sessionId && myProjects.some((p) => p.id === t.projectId))
+        ex.counts.tasks = mine.length
+        ex.counts.done = mine.filter((t) => t.status === 'completed').length
+        if (!ex.projectIds.length) ex.projectIds = Array.from(new Set(mine.map((t) => t.projectId)))
+        ex.counts.projects = ex.projectIds.length
+      }
     }
     experts.sort((a, b) => { const ai = EXPERT_STATE_ORDER.indexOf(a.state); const bi = EXPERT_STATE_ORDER.indexOf(b.state); return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || String(a.name).localeCompare(String(b.name)) })
     const activeProjects = myProjects.filter((p) => !['done', 'cancelled'].includes(p.status))
@@ -399,14 +430,14 @@ export function deriveLeads(input = {}) {
     else if (totals.interrupt + totals.lost + totals.failed > 0) state = 'error'
     else if (working + totals.review + totals.owner > 0) state = 'working'
     const currentSummary = (rec && (rec.lastUpdate || rec.lastSummary)) || ''
-    const current = currentSummary ? clipLine(currentSummary, 120) : (activeProjects.length ? ('负责 ' + activeProjects.length + ' 个进行中项目' + (experts.length ? '，' + experts.length + ' 位专家' : '')) : '暂无进行中的项目')
+    const current = currentSummary ? clipLine(currentSummary, 120) : (activeProjects.length ? ('负责 ' + activeProjects.length + ' 个进行中项目' + (experts.length ? '，' + experts.length + ' 名成员' : '')) : '暂无进行中的项目')
     out.push({
       id, name: rec ? leadDisplayName(rec, roles) : '失联负责人', rawName: (rec && rec.name) || '', roleRef: rr || null, roleLabel,
       workspaceId: (rec && rec.workspaceId) || null, workspaceName: (rec && input.workspaces && input.workspaces[rec.workspaceId] && input.workspaces[rec.workspaceId].name) || '',
       duty: clipLine(dutyFull, 120), dutyFull: String(dutyFull || '').slice(0, 2000),
       state, stateLabel: LEAD_STATE_LABELS[state], lost: !!(rec && rec.lost), lostReason: (rec && rec.lostReason) || null, found: !!rec, frozen: !!(rec && rec.frozen),
       summary: current, lastUpdateAt: (rec && rec.lastUpdateAt) || null,
-      counts: { projects: myProjects.length, activeProjects: activeProjects.length, experts: experts.length, workingExperts: experts.filter((e) => e.state !== 'idle').length, awaitingUser: totals.question + totals.proposal, review: totals.review, owner: totals.owner, running: totals.running, queued: totals.queued },
+      counts: { projects: myProjects.length, activeProjects: activeProjects.length, experts: experts.length, members: experts.length, residentMembers: experts.length, workingExperts: experts.filter((e) => e.state !== 'idle').length, awaitingUser: totals.question + totals.proposal, review: totals.review, owner: totals.owner, running: totals.running, queued: totals.queued },
       projects: projectsOut, experts, lastActivityAt,
     })
   }
@@ -423,6 +454,7 @@ export function apply(ctx, config = {}) {
   let state = freshState()
   let stopped = false
   let delivering = false
+  let migrationSeatsRunning = false
   let scheduling = false
   let dispatchQueue = Promise.resolve()
   const runtime = new Map()
@@ -738,6 +770,8 @@ export function apply(ctx, config = {}) {
   function seatsOf(wsId, roleKey) {
     return Object.values(state.sessions).filter((s) => s.kind === 'worker' && s.workspaceId === wsId && (!roleKey || s.roleRef === roleKey)).sort((a, b) => (a.seat || 1) - (b.seat || 1))
   }
+  // v1.1 成员归属：ownerLeadId 优先，旧记录回退 parentSessionId（负责人）
+  function workerOwnerLeadOf(rec) { if (!rec || rec.kind !== 'worker') return null; if (rec.ownerLeadId) return rec.ownerLeadId; const p = rec.parentSessionId ? state.sessions[rec.parentSessionId] : null; return p && p.kind === 'coordinator' ? p.id : null }
   // v0.6.1: a seat is occupied by ANY non-terminal task bound to its session; only
   // completed / failed / cancelled release it. waiting (dependency / proposal), needs_report,
   // submitted and interrupted must hold the seat too, otherwise a second task could be
@@ -753,10 +787,12 @@ export function apply(ctx, config = {}) {
   // v0.6.1: another non-terminal task already bound to the same session (seat use conflict).
   function seatConflictOf(task) {
     if (!task || !task.sessionId) return undefined
-    return Object.values(state.tasks).find((t) => t.id !== task.id && t.sessionId === task.sessionId && SEAT_OCCUPYING_TASK.includes(t.status))
+    // v1.11：常驻成员席允许同席多条 queued/waiting 排队任务；真正占用执行席的是运行/待处理状态
+    const EXEC_HOLDING = ['running', 'blocked', 'needs_report', 'submitted', 'interrupted']
+    return Object.values(state.tasks).find((t) => t.id !== task.id && t.sessionId === task.sessionId && EXEC_HOLDING.includes(t.status))
   }
   function seatConflictHint(task, other) {
-    return '原席位 ' + (task.assigneeName || task.sessionId || '（无）') + ' 已被另一活跃任务占用（' + other.id + ' / ' + other.status + '：' + other.title + '）；同一会话不能同时承载两个任务。请等待该任务结束（completed/failed/cancelled）后再试，或取消本任务后用 orch_dispatch 重新派发到新的同项目同专长席位（省略 sessionId 自动新建）'
+    return '原成员 ' + (task.assigneeName || task.sessionId || '（无）') + ' 已被另一活跃任务占用（' + other.id + ' / ' + other.status + '：' + other.title + '）；同一成员一次只执行一个任务，其余任务按排队等待。'
   }
   function sessionBusy(rec) {
     if (!rec) return true
@@ -790,7 +826,7 @@ export function apply(ctx, config = {}) {
     if (rec.kind === 'coordinator') {
       const pending = state.memoryCandidates.filter((c) => c.status === 'pending' && c.workspaceId !== state.mainWorkspaceId && state.workspaces[c.workspaceId] && state.workspaces[c.workspaceId].parentWorkspaceId === state.mainWorkspaceId && ((c.sourceProjectId && state.projects[c.sourceProjectId]?.ownerSessionId === rec.id) || descendant(c.sourceSessionId, rec.id)))
       out += '\n\n' + leadCard().instructions
-      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef, [specialtyRef]) 派给成员；先 orch_specialty list 查现有专长，能覆盖就复用；只有长期可复用且现有专长覆盖不了时才用 orch_specialty(action=propose) 提提案，等用户在调度台批准（提案未批时任务停在 waiting，不得自行创建或顶替）。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示。需要用户拍板或补充信息时：先调用 orch_ask_user(projectId, question, context?) 把问题登记到工作台「需要你决定」区（同一项目重复登记会更新原问题），然后仍要在本会话里正常向用户提问；不登记用户在工作台看不到。用户在本会话回复后问题会自动移出等待区；问题已解决或不再需要用户决定时用 orch_ask_user(action=resolve/withdraw, projectId) 关闭。如实汇总，不虚构完成。'
+      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef, [specialtyRef]) 派给成员；新需求默认作为新项目还是已有项目下的新任务，由你根据目标独立性判断：目标独立、需独立验收的建新项目；属于已有项目目标的续作直接在该项目下派任务，不要机械每次都新建项目。每个负责人在每个专长岗位只有一条常驻成员会话，跨项目复用；成员正忙时新任务会排队等待（同一成员一次只执行一个任务），不要为并行而重复派给同一成员；先 orch_specialty list 查现有专长，能覆盖就复用；只有长期可复用且现有专长覆盖不了时才用 orch_specialty(action=propose) 提提案，等用户在调度台批准（提案未批时任务停在 waiting，不得自行创建或顶替）。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示。需要用户拍板或补充信息时：先调用 orch_ask_user(projectId, question, context?) 把问题登记到工作台「需要你决定」区（同一项目重复登记会更新原问题），然后仍要在本会话里正常向用户提问；不登记用户在工作台看不到。用户在本会话回复后问题会自动移出等待区；问题已解决或不再需要用户决定时用 orch_ask_user(action=resolve/withdraw, projectId) 关闭。如实汇总，不虚构完成。'
       if (pending.length) out += '\n当前待审核角色经验候选: ' + pending.slice(-8).map((c) => c.id + ' [' + c.key + '] 由 ' + (c.proposedByName || c.proposedBy) + ' 提议').join('；') + '。只审核与当前项目相关的候选。'
     } else {
       out += '\n\n你是执行成员，只处理自己名下的任务并向派活的负责会话上报。不得调用 dispatch/project/manage/role，不直接联系用户，也不能创建下级；需用户拍板以 kind=question 上报。\n用 orch_report：progress 只记重要里程碑（不唤醒负责人）；result 提交交付，必须附简短 message、可定位的 artifacts（产物路径/链接或结果）、verification（自测证据）与 risks（残余风险/未完成项）。result 必须是你本轮最后一个工作动作：提交收妥后普通执行工具冻结，只可幂等重申 result，不能再修改文件或运行命令；本轮结束封存后才通知负责人。result 只进入待验收，不能声称自己已经验收通过或任务已完成。验收未通过会解锁并带反馈唤醒你，在同一会话继续返工。执行中收到负责人补充时，立即在下一步核对并调整。遇阻用 blocked/question；执行问题用 error。\n本会话私有记忆/状态用 orch_memory / orch_state 或 orch_profile 管理，不自动上报，也不会进入兄弟会话。不要将临时过程写进工作区共享记忆；长期可复用角色经验用 orch_memory(action=propose) 提候选。发现用户可能偏好用 orch_profile(action=observePreference) 记候选，不能自行确认。不要修改其他会话角色卡。'
@@ -1244,6 +1280,46 @@ export function apply(ctx, config = {}) {
     if (touched) save()
     return touched
   }
+  // v1.1：迁移脚本离线写入的待初始化常驻成员会话（新席）与待原生改名队列；宿主在线后通过原生 API 落地。
+  async function ensureMigrationSeats() {
+    if (migrationSeatsRunning || stopped) return
+    const seats = Array.isArray(state.pendingResidentSeats) ? state.pendingResidentSeats : []
+    const renames = Array.isArray(state.pendingMemberRenames) ? state.pendingMemberRenames : []
+    if (!seats.length && !renames.length) return
+    if (!state.preferences.onboarding.completed) return
+    migrationSeatsRunning = true
+    try {
+      for (const item of seats.slice()) {
+        if (stopped) return
+        if (!item || !item.sessionId) { state.pendingResidentSeats = state.pendingResidentSeats.filter((x) => x !== item); continue }
+        if (state.sessions[item.sessionId] || ctx.agents.get(item.sessionId)) { state.pendingResidentSeats = state.pendingResidentSeats.filter((x) => x !== item); continue }
+        const parent = state.sessions[item.leadId]; const sp = state.specialties[item.specialtyRef]; const role = sp ? state.roles[sp.roleRef] : null
+        if (!parent || parent.kind !== 'coordinator' || parent.lost || !sp || sp.status !== 'active' || !role) continue
+        try {
+          if (!options.presets.length) await refreshOptions()
+          const binding = { projectId: '', specialtyRef: sp.id, specialtyVersion: Number(sp.version) || 1, specialtySnapshot: { ref: sp.id, label: sp.label, name: sp.name, instructions: sp.instructions || '', version: Number(sp.version) || 1 }, sessionId: item.sessionId, createNew: true }
+          await allocateSeat(item.leadId, parent, sp.roleRef, '', '常驻成员初始化（v1.1 迁移）', undefined, undefined, binding)
+          state.pendingResidentSeats = state.pendingResidentSeats.filter((x) => x !== item)
+          audit('resident-seat-materialized', item.sessionId + ' lead=' + item.leadId + ' specialty=' + item.specialtyRef)
+          save()
+        } catch (e) { warn('materialize resident seat failed', item.sessionId, e && e.message || String(e)) }
+      }
+      for (const item of renames.slice()) {
+        if (stopped) return
+        const rec = item && item.sessionId ? state.sessions[item.sessionId] : null
+        if (!rec) { state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item); continue }
+        const ag = ctx.agents.get(item.sessionId)
+        if (!ag || !ag.session || !ctx.sessionTitle || typeof ctx.sessionTitle.rename !== 'function') continue
+        rec.name = item.name; rec.locked = false
+        try { await ctx.sessionTitle.rename(ag.session, item.name) } catch (e) { warn('resident rename failed', item.sessionId, e && e.message || String(e)); continue }
+        rec.name = item.name; rec.updatedAt = now()
+        try { const p = state.entities && state.entities.sessions && state.entities.sessions[item.sessionId]; if (p) { p.title = item.name; p.updatedAt = now() } } catch { /* absent */ }
+        state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item)
+        audit('resident-member-renamed', item.sessionId + ' → ' + item.name)
+        save()
+      }
+    } finally { migrationSeatsRunning = false }
+  }
   function reconcileNative() {
     let touched = reconcileArchivedLeads()
     const archived = new Set(archivedSessionIds())
@@ -1578,6 +1654,7 @@ export function apply(ctx, config = {}) {
         if (!workerRec && !(task.needsSeat && task.specialtyRef)) { blockedReason.set(task.id, '执行会话已不存在'); continue }
         if (!workerRec && task.needsSeat && task.specialtyRef) { const sp = state.specialties[task.specialtyRef]; if (!sp || sp.status !== 'active') { blockedReason.set(task.id, '等待可用专长'); continue } }
         if (workerRec && workerRec.lost) { blockedReason.set(task.id, '执行会话已失联，等待恢复或退役'); continue }
+        if (workerRec && Object.values(state.tasks).some((x) => x && x.id !== task.id && x.sessionId === workerRec.id && ['running', 'blocked', 'needs_report', 'submitted', 'interrupted'].includes(x.status))) { blockedReason.set(task.id, '成员「' + workerRec.name + '」正忙，排队等待同一成员完成当前任务'); continue }
         if (parent && parent.lost) { blockedReason.set(task.id, '负责会话已失联，等待恢复或退役'); continue }
         if (task.lostBlocked) { blockedReason.set(task.id, task.queueReason || '相关会话失联，已隔离暂停'); continue }
         const deps = Array.isArray(task.dependsOn) ? task.dependsOn : []
@@ -1593,11 +1670,15 @@ export function apply(ctx, config = {}) {
       if (state.rr && state.rr.lastProjectId && keys.includes(state.rr.lastProjectId)) start = (keys.indexOf(state.rr.lastProjectId) + 1) % keys.length
       const order = keys.slice(start).concat(keys.slice(0, start))
       let progressed = false
+      const startedSeats = new Set()
       for (const key of order) {
         while (running < limit) {
           const next = byProject.get(key).shift()
           if (!next) break
           if (state.tasks[next.id] !== next || next.status !== 'queued') continue
+          // v1.11：同一常驻成员席一次只启动一条任务（同席其余 queued 留在队列，待该任务结束/验收后继续）
+          if (next.sessionId && startedSeats.has(next.sessionId)) { blockedReason.set(next.id, '成员「' + ((state.sessions[next.sessionId] && state.sessions[next.sessionId].name) || next.sessionId) + '」正忙，排队等待同一成员完成当前任务'); continue }
+          if (next.sessionId) startedSeats.add(next.sessionId)
           running++
           if (key !== '__none__') state.rr = { lastProjectId: key }
           await startTask(next)
@@ -1871,29 +1952,29 @@ export function apply(ctx, config = {}) {
     const specialtyVersion = Number(binding && binding.specialtyVersion) || 1
     if (requestedSessionId) {
       const target = state.sessions[requestedSessionId]
-      if (!descendant(target && target.id, caller)) throw new Error('只能调用自己项目下属的空闲角色席位')
-      if (target.kind !== 'worker') throw new Error('目标不是执行席位')
-      if (target.lost) throw new Error('目标席位已失联：请先恢复原件或显式退役，不能复用')
-      if (target.frozen) throw new Error('目标席位已冻结（' + (target.frozenReason || '旧会话无项目归属') + '），不能复用；请省略 sessionId 由调度台为本项目新建席位')
-      if (excludeSessionId && target.id === excludeSessionId) throw new Error('独立审查不能由原执行成员自审：请省略 sessionId 由调度台分配其他空闲席位或新建席位')
-      if (target.roleRef !== roleKey) throw new Error('目标席位的角色是 ' + target.roleRef + '，与 roleRef=' + roleKey + ' 不一致')
-      if ((target.projectId || '') !== projectId) throw new Error('目标席位绑定项目 ' + (target.projectId || '（无）') + '，与项目 ' + (projectId || '（无）') + ' 不同；同一会话不能跨项目复用，请省略 sessionId 由调度台为本项目新建席位')
-      if ((target.specialtyRef || '') !== specialtyRef) throw new Error('目标席位的专长是 ' + target.specialtyRef + '，与 specialtyRef=' + specialtyRef + ' 不一致；请省略 sessionId 由调度台分配本项目同专长席位')
-      if (Number(target.specialtyVersion) !== specialtyVersion) throw new Error('目标席位是专长旧版本 v' + target.specialtyVersion + ' 的会话，不得自动当 v' + specialtyVersion + ' 复用；请省略 sessionId 由调度台新建席位')
+      if (!target) throw new Error('指定的成员会话不存在：' + requestedSessionId)
+      if (target.kind !== 'worker') throw new Error('目标不是执行成员会话')
+      if (target.lost) throw new Error('目标成员会话已失联：请先恢复原件或显式退役，不能复用')
+      if (target.frozen) throw new Error('目标成员会话已冻结（' + (target.frozenReason || '旧会话无项目归属') + '），不能复用；请省略 sessionId 由调度台复用常驻成员')
+      if (workerOwnerLeadOf(target) !== parent.id) throw new Error('目标成员会话属于其他负责人或已无归属，不能跨负责人调用；请省略 sessionId 由调度台复用你名下该专长的常驻成员')
+      if (excludeSessionId && target.id === excludeSessionId) throw new Error('独立审查不能由原执行成员自审：请改用其他专长成员，或省略 sessionId 由调度台分配其他常驻成员')
+      if (target.roleRef !== roleKey) throw new Error('目标成员会话的角色是 ' + target.roleRef + '，与 roleRef=' + roleKey + ' 不一致')
+      if ((target.specialtyRef || '') !== specialtyRef) throw new Error('目标成员会话的专长是 ' + target.specialtyRef + '，与 specialtyRef=' + specialtyRef + ' 不一致；请省略 sessionId 由调度台复用你名下同专长常驻成员')
+      if (Number(target.specialtyVersion) !== specialtyVersion) throw new Error('目标成员会话是专长旧版本 v' + target.specialtyVersion + ' 的会话，不得自动当 v' + specialtyVersion + ' 复用；请省略 sessionId 由调度台新建常驻成员会话')
       const wsRec = state.workspaces[target.workspaceId]
-      if (!wsRec || wsRec.kind !== 'role') throw new Error('目标席位不属于持久角色工作区')
-      const active = activeTaskOf(target.id)
-      if (active) throw new Error('目标席位正在忙或等待确认（' + active.id + ' / ' + active.status + '）；可省略 sessionId 让调度台自动复用其他空闲席位或追加席位')
-      if (sessionBusy(target)) throw new Error('目标席位当前仍在运行，请稍后再派或交给调度台自动分配')
+      if (!wsRec || wsRec.kind !== 'role') throw new Error('目标成员会话不属于持久角色工作区')
       return { wsRec, sessionRec: target, workspaceCreated: false, seatCreated: false }
     }
     const ensured = await ensureRoleWorkspace(caller, roleKey, reason)
     const wsRec = ensured.wsRec
-    let sessionRec = seatsOf(wsRec.id, roleKey).find((s) => !sessionBusy(s) && !s.lost && !s.retiredAt && !s.frozen && s.id !== excludeSessionId && (s.projectId || '') === projectId && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion)
+    // v1.1：单岗位常驻会话——按「负责人 + 专长 + 版本」复用同一条会话（跨项目复用；即使正忙也复用同一会话，由调度器排队，不再自动分身/加席）。
+    let sessionRec = (!(binding && binding.createNew) && seatsOf(wsRec.id, roleKey).find((s) => workerOwnerLeadOf(s) === parent.id && !s.lost && !s.retiredAt && !s.frozen && s.id !== excludeSessionId && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion)) || null
     let seatCreated = false
     if (!sessionRec) {
+      // v1.1 修正：独立审查自审限制只在「该负责人该专长已有常驻席、且全部候选席都是被排除的原执行成员本人」时生效；
+      // 不同角色/新专长尚无任何席时应正常建立首条常驻席（如 reviewer 审查 developer 的任务）。
+      if (excludeSessionId) { const sameSeats = seatsOf(wsRec.id, roleKey).filter((s) => workerOwnerLeadOf(s) === parent.id && !s.lost && !s.retiredAt && !s.frozen && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion); if (sameSeats.length > 0) throw new Error('该专长当前只有原执行成员本人可承接，独立审查不能由原执行成员自审；请改用其他专长成员') }
       const maxSeat = seatsOf(wsRec.id, roleKey).reduce((m, s) => Math.max(m, Number(s.seat) || 1), 0)
-      if (maxSeat >= 16) throw new Error('该角色已有 16 个席位且均忙碌；请等待现有席位空闲')
       sessionRec = await createWorkerSession(parent, wsRec, getWorkspace(wsRec.id), roleKey, maxSeat + 1, effort, binding)
       seatCreated = true
     }
@@ -1983,29 +2064,31 @@ export function apply(ctx, config = {}) {
     const binding = { projectId: project.id, specialtyRef, specialtyVersion: Number(specialty.version) || 1, specialtySnapshot: { ref: specialty.id, label: specialty.label, name: specialty.name, instructions: specialty.instructions || '', version: Number(specialty.version) || 1 } }
     const allocated = await allocateSeat(caller, parent, roleKey, requested, optionalText(args.reason, 500), selectedEffort, reviewTarget ? reviewTarget.sessionId : undefined, binding)
     const sessionRec = allocated.sessionRec
-    sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.specialtySnapshot = binding.specialtySnapshot; sessionRec.updatedAt = now()
+    const memberBusy = !!activeTaskOf(sessionRec.id)
+    sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.ownerLeadId = caller; sessionRec.resident = true; sessionRec.specialtySnapshot = binding.specialtySnapshot; sessionRec.updatedAt = now()
     const rt = runtime.get(sessionRec.id); if (rt) refreshPrompt(rt.agent, sessionRec)
     const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), specialtyRef, specialtyVersion: binding.specialtyVersion, specialtyLabel: specialty.label, seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
     state.tasks[task.id] = task; if (project.status === 'open') { project.status = 'in_progress'; project.updatedAt = at }
     parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title
     save(); audit('task-created', task.id + ' ' + title + ' -> ' + task.roleRef + '/' + (sessionRec.seat || 1) + '席 ' + sessionRec.id + (allocated.workspaceCreated ? ' [new-role-workspace]' : '') + (allocated.seatCreated ? ' [new-seat]' : ' [reused-seat]'))
     void kickScheduler()
-    const reuse = allocated.seatCreated ? '已为本项目/专长新建席位 ' + sessionRec.name : '已复用本项目同专长同版本空闲席位 ' + sessionRec.name
-    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, specialtyRef, specialtyVersion: binding.specialtyVersion, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变专长或席位名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
+    const reuse = (allocated.seatCreated ? '已为本负责人该专长新建常驻成员会话 ' + sessionRec.name : '已复用你名下该专长的常驻成员会话 ' + sessionRec.name) + (memberBusy ? '（该成员正忙，本任务已排队等待同一成员完成当前任务，不会另建分身）' : '')
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, roleRef: roleKey, roleName: task.roleName, specialtyRef, specialtyVersion: binding.specialtyVersion, seat: task.seat, assignee: sessionRec.name, reasoningEffort: selectedEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, workspaceReused: !allocated.workspaceCreated, seatReused: !allocated.seatCreated, workspaceCreated: allocated.workspaceCreated, seatCreated: allocated.seatCreated, status: task.status, dependsOn: requestedDeps, waitingFor, message: reuse + '；角色工作区 ' + allocated.wsRec.name + (allocated.workspaceCreated ? ' 已建立。' : ' 已复用。') + '任务标题仅属于此任务，不改变专长或常驻成员名称。' + (waitingFor.length ? '已登记依赖，待前置验收通过后自动接续，期间无需轮询。' : '已进入调度队列。') }
   }
   async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort, binding) {
     const role = state.roles[roleKey]
     const spec = binding && binding.specialtySnapshot ? binding.specialtySnapshot : null
     const specLabel = spec && spec.label ? spec.label : role.label
     const specName = spec && spec.name ? spec.name : roleName(role)
-    const sessionId = randomUUID()
+    const sessionId = (binding && binding.sessionId) || randomUUID()
     const seatNo = Math.max(1, Math.floor(Number(seat) || 1))
-    const name = uniqueSessionName(wsRec.id, titleTyped(specLabel, specName) + ' · ' + seatLabel(seatNo))
+    const leadShort = leadDisplayName(parent, state.roles) || '负责人'
+    const name = uniqueSessionName(wsRec.id, leadShort + ' · ' + specName)
     if (!options.loadedAt) await refreshOptions()
     const presetId = role.preset || state.preferences.presets.worker
     const presetRow = options.presets.find((x) => x.id === presetId && !x.broken)
     if (!presetRow) throw new Error('所选 DSH 预设当前不可用或损坏：' + String(presetId || '未选择') + '；请到调度台检查偏好设置/角色卡')
-    const rec = { id: sessionId, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
+    const rec = { id: sessionId, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[sessionId] = rec
     ensureEntitySessionRec(rec, wsRec.id)
     save()
@@ -2946,8 +3029,7 @@ export function apply(ctx, config = {}) {
     if (action === 'retry') {
       const task = state.tasks[String(args.taskId || '')]; if (!ownsTask(caller, task)) throw new Error('找不到属于你的任务')
       if (['running', 'queued', 'waiting', 'submitted', 'completed'].includes(task.status)) throw new Error('任务正在执行、等待依赖、排队、待验收或已验收；返工请用 reject 保留同一成员上下文')
-      const retrySeatConflict = seatConflictOf(task)
-      if (retrySeatConflict) throw new Error('不能重试：' + seatConflictHint(task, retrySeatConflict))
+      // v1.1：常驻成员会串行承载多条任务；重试只需重新排队，由调度器保证同一成员一次只跑一个任务。
       if (task.status === 'interrupted' && args.confirm !== true) throw new Error('任务处于「中断待确认」（可能重复副作用）：请先只读核对产物与会话记录，再显式 retry（必须带 confirm:true 确认接受可能重复执行），或 cancel / 用 orch_dispatch 重派')
       prepareRetry(task); save(); audit('task-manual-retry', task.id); if (task.status === 'queued') void kickScheduler(); return { ok: true, taskId: task.id, status: task.status, ...(task.waitingFor.length ? { waitingFor: task.waitingFor } : {}) }
     }
@@ -2970,9 +3052,9 @@ export function apply(ctx, config = {}) {
         task.status = 'completed'; task.completedAt = at; updateParentSummary(task, 'accepted'); save(); audit('task-accepted', task.id + ' by ' + caller); releaseDependents(task)
         return { ok: true, taskId: task.id, status: 'completed', verdict: 'accepted', review }
       }
-      // v0.6.1: rejecting resumes the same seat; refuse if another active task now holds it.
+      // v1.1：只有仍在占用成员的其它任务（running/blocked 等）才阻止打回；排队中的任务不算占用。
       const rejSeatConflict = seatConflictOf(task)
-      if (rejSeatConflict) throw new Error('不能打回返工：' + seatConflictHint(task, rejSeatConflict))
+      if (rejSeatConflict && !['queued', 'waiting'].includes(rejSeatConflict.status)) throw new Error('不能打回返工：' + seatConflictHint(task, rejSeatConflict))
       // Rejection returns to the SAME member, unlocks its tools, and keeps its private context.
       clearSubmission(task); task.status = 'running'; task.completedAt = undefined; task.lastProgress = '验收反馈：' + note.slice(0, 1000); task.updatedAt = at; task.lastActivityAt = at; task.timeoutNotifiedAt = undefined
       const agent = await ensureLive(task.sessionId); if (!agent) { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
@@ -3151,7 +3233,7 @@ export function apply(ctx, config = {}) {
   tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态'), accessMode: en(['full', 'workspace'], '项目访问模式：full=完全访问（danger-full-access），workspace=仅工作区可写；默认 full，仅影响之后派发'), members: { type: 'array', items: { type: 'string' }, description: '可选：项目成员会话 ID；成员可读写该项目级记忆' } }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
   tool('profile', '所有工作区/会话通用档案工具。get 查看自己的角色卡、私有记忆与状态；updateRole/resetRole 只改本会话角色卡；setMemory/deleteMemory、setState/deleteState 只改本会话私有档案（同名更新传 expectedRevision，冲突会拒绝）。rememberPreference 仅负责会话记录用户明确偏好，必须附用户原话 quote；observePreference 可记录猜测为候选，不能自行确认。共同规范不要写入私有档案。', schema({ action: en(['get', 'updateRole', 'resetRole', 'setMemory', 'deleteMemory', 'setState', 'deleteState', 'rememberPreference', 'observePreference'], '档案操作'), key: str('记忆/状态/偏好键'), value: str('值（精简、长期有用）'), expectedRevision: { type: 'number', description: '更新已有条目时的版本号，先读取避免覆盖' }, label: str('本会话职责短标签'), name: str('本会话角色名'), instructions: str('本会话职责与行为说明'), quote: str('用户明确说过的原话/明确指示，用于 confirmed 偏好'), scope: str('偏好作用域，如 global 或项目主题'), confidence: en(['low', 'medium', 'high'], '观察的置信度；候选仍待用户确认') }, ['action']), async (args, exec) => profileTool(exec.agent && exec.agent.id, args))
   tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
-  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 优先空闲主岗/同角色席位。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), specialtyRef: str('可选：执行专长 ID；先 orch_specialty list 查该角色可用专长，省略用角色默认专长'), specialtyProposal: { type: 'object', description: '可选：当现有专长都不合适时提议新专长（label、name、instructions、reason）；不会立即创建，任务保持等待直到用户批准或拒绝', properties: { label: str('专长短标签'), name: str('专长名称'), instructions: str('专长职责说明'), reason: str('为什么需要新专长') }, additionalProperties: false }, sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
+  tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 自动复用你名下该专长的常驻成员会话（同一负责人同一专长只有一条常驻会话、跨项目复用；成员正忙时任务排队等待，不会另建分身）。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), specialtyRef: str('可选：执行专长 ID；先 orch_specialty list 查该角色可用专长，省略用角色默认专长'), specialtyProposal: { type: 'object', description: '可选：当现有专长都不合适时提议新专长（label、name、instructions、reason）；不会立即创建，任务保持等待直到用户批准或拒绝', properties: { label: str('专长短标签'), name: str('专长名称'), instructions: str('专长职责说明'), reason: str('为什么需要新专长') }, additionalProperties: false }, sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
   tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地文件会在封存时记录 SHA-256，验收前变化或缺失将阻止验收' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
   const entrySchema = schema({ scope: en(['session', 'workspace', 'project', 'specialty'], '存储范围：session 私有；workspace 角色/工作区共享；project 项目级（仅本项目 owner/成员/用户）；specialty 专长共享（该专长所有项目可用）'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID'), projectId: str('目标项目 ID（scope=project）'), specialtyId: str('目标专长 ID（scope=specialty）') }, [])
   tool('memory', '共享记忆与角色经验治理。会话私有细节用 orch_memory(scope=session) 或 orch_profile；成员不能直接写工作区。长期可复用角色经验用 propose 提候选，由负责会话/用户审核晋升；成员只能列出自己会话的私有档案或所属角色工作区，负责会话只能看自己项目和角色模板相关候选。', entrySchema, async (args, exec) => memoryTool(exec.agent && exec.agent.id, args))
@@ -3214,7 +3296,7 @@ export function apply(ctx, config = {}) {
     const statusCounts = {}
     for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
     const sessions = {}
-    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id], kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id], kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
     const workspaces = {}
     for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked }
     const projects = {}
@@ -3522,6 +3604,7 @@ export function apply(ctx, config = {}) {
             else configureAgent(ag, rec)
           }
         }
+        await ensureMigrationSeats()
         reconcileNative()
         notifyInterrupted()
         refreshLeadWait()

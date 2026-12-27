@@ -102,7 +102,7 @@ const stats = q(cardNode(), 'lead-stat')
 assert(stats.length === 3, 'exactly 3 icon stats')
 assert(q(cardNode(), 'lead-stats')[0] && topRender(q(cardNode(), 'lead-stats')[0]) === '320', 'stats show 3/2/0 counts only')
 assert(String(stats[2].props.className).includes('is-zero'), 'zero count is weakened with is-zero class')
-assert(stats[0].props.title === '项目：3' && stats[1].props.title === '专家：2' && stats[2].props.title === '等待：0', 'stat titles carry accessible counts')
+assert(stats[0].props.title === '项目：3' && stats[1].props.title === '成员：2' && stats[2].props.title === '等待：0', 'stat titles carry accessible counts')
 const topText = topRender(q(cardNode(), 'lead-card')[0].children[0]) + topRender(q(cardNode(), 'lead-card')[0].children[1]) + topRender(q(cardNode(), 'lead-card')[0].children[2])
 assert(!topText.includes('负责 dsh-orchestrator'), 'collapsed card surface does not show duty essay')
 
@@ -157,7 +157,7 @@ const detailProps = {
 }
 let detailHtml = topRender(h(T.V9LeadDetail, detailProps))
 assert(detailHtml.includes(longDuty), 'detail keeps full duty text')
-assert(detailHtml.includes('下属专家 · 固定身份') && detailHtml.includes('负责项目 · 作战节点'), 'detail keeps expert/project sections')
+assert(detailHtml.includes('成员 · 常驻在岗') && detailHtml.includes('负责项目 · 作战节点'), 'detail keeps expert/project sections')
 assert(detailHtml.includes('打开负责人会话') && detailHtml.includes('＋ 新建项目（归此负责人）'), 'detail keeps open-session/new-project actions')
 const renameInput = q(h(T.V9LeadDetail, detailProps), 'rename-input')[0]
 assert(renameInput && renameInput.props.value === '星舰负责人', 'rename input prefilled with current lead name')

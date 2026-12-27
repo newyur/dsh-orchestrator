@@ -486,7 +486,8 @@ async function testV08World() {
   equal(sp.stuck.kind, 'owner', '继续后 stuck owner')
 
   // 等负责人验收：第二个任务（新成员）→ submitted
-  const t2 = await dispatchTask(world, coord, proj.id, '补齐登录页')
+  // v1.1：同专长常驻成员正被阻塞任务占用时不再分身；第二名在岗成员改用另一专长（调研）
+  const t2 = await dispatchTask(world, coord, proj.id, '补齐登录页', { roleRef: 'researcher' })
   sp = (await sum()).projects[proj.id]
   equal(sp.waiting.running, 1, '新任务 running=1')
   equal(sp.team.length, 2, 'team 2 名成员')
