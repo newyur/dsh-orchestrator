@@ -12,11 +12,17 @@ window.__ModuleLoader__.load({
     let hostCtx = null
     const VIEW_KEY = 'dsh-orchestrator.view'
     const VIEW_LISTENERS = new Set()
-    const SHOW_INTERNAL_KEY = 'dsh-orchestrator.showInternal'
-    const SHOW_INTERNAL_LISTENERS = new Set()
-    function readShowInternal() { try { return window.localStorage.getItem(SHOW_INTERNAL_KEY) === '1' } catch { return false } }
-    function writeShowInternal(v) { try { window.localStorage.setItem(SHOW_INTERNAL_KEY, v ? '1' : '0') } catch { /* 存储不可用时仅本次生效 */ } for (const fn of Array.from(SHOW_INTERNAL_LISTENERS)) fn(); try { updateSidebarHidden(snapshot.state) } catch { /* ignore */ } }
-    function onShowInternal(fn) { SHOW_INTERNAL_LISTENERS.add(fn); return () => { SHOW_INTERNAL_LISTENERS.delete(fn) } }
+    // v1.1.1：开关语义改为「显示已归档/隐藏项」；未归档成员会话与角色工作区默认始终显示，不再有默认隐藏的内部会话。
+    const SHOW_ARCHIVED_KEY = 'dsh-orchestrator.showArchivedHidden'
+    const SHOW_ARCHIVED_LISTENERS = new Set()
+    function readShowArchivedHidden() { try { return window.localStorage.getItem(SHOW_ARCHIVED_KEY) === '1' } catch { return false } }
+    function writeShowArchivedHidden(v) { try { window.localStorage.setItem(SHOW_ARCHIVED_KEY, v ? '1' : '0') } catch { /* 存储不可用时仅本次生效 */ } for (const fn of Array.from(SHOW_ARCHIVED_LISTENERS)) fn(); try { updateSidebarHidden(snapshot.state) } catch { /* ignore */ } }
+    function onShowArchivedHidden(fn) { SHOW_ARCHIVED_LISTENERS.add(fn); return () => { SHOW_ARCHIVED_LISTENERS.delete(fn) } }
+    // 旧命名兼容别名（v1.1.0 曾导出 readShowInternal/writeShowInternal/onShowInternal/SHOW_INTERNAL_KEY）
+    const SHOW_INTERNAL_KEY = SHOW_ARCHIVED_KEY
+    const readShowInternal = readShowArchivedHidden
+    const writeShowInternal = writeShowArchivedHidden
+    const onShowInternal = onShowArchivedHidden
     function readView() { try { const v = window.localStorage.getItem(VIEW_KEY); return v === 'native' ? 'native' : 'workbench' } catch { return 'workbench' } }
     function writeView(v) { const mode = v === 'native' ? 'native' : 'workbench'; try { window.localStorage.setItem(VIEW_KEY, mode) } catch { /* 存储不可用时仅在内存中切换 */ } for (const fn of Array.from(VIEW_LISTENERS)) fn(mode) }
     function onView(fn) { VIEW_LISTENERS.add(fn); return () => { VIEW_LISTENERS.delete(fn) } }
@@ -647,18 +653,18 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'orch-btn small primary', disabled: busy, 'data-orch': 'restore-lead', onClick: () => run(async () => { await act('restoreLead', { leadId: a.id }); await refresh() }) }, '恢复负责人')))))
     }
 
-    // v1.1.0 原生侧栏显示设置：默认关闭（隐藏内部会话）；开启后恢复显示全部原生行
+    // v1.1.1 原生侧栏显示设置：未归档成员会话与角色工作区默认显示；开关只控制是否显示已归档/已隐藏旧项
     function SidebarVisibilityPanel(props) {
       const st = props && props.st
-      const [show, setShow] = useState(readShowInternal())
-      useEffect(() => onShowInternal(() => setShow(readShowInternal())), [])
+      const [show, setShow] = useState(readShowArchivedHidden())
+      useEffect(() => onShowArchivedHidden(() => setShow(readShowArchivedHidden())), [])
       const hidden = computeSidebarHidden(st)
       return h('div', { className: 'orch-card orch-section', 'data-orch': 'sidebar-visibility' },
         h('h3', { className: 'orch-section-title' }, '原生侧栏显示'),
-        h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 10 } }, '默认在 DSH 原生侧栏隐藏内部成员会话（当前 ' + String(hidden.sessions.length) + ' 个）、归档/空壳旧负责人与角色工作区（' + String(hidden.workspaces.length) + ' 个），只显示有效负责会话与普通用户工作区。关闭或卸载插件后原生侧栏自动恢复。'),
+        h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 10 } }, '未归档的成员会话（常驻成员）与角色工作区默认正常显示。当前只隐藏已归档/已退役的旧项：旧会话 ' + String(hidden.sessions.length) + ' 个、旧工作区 ' + String(hidden.workspaces.length) + ' 个。关闭或卸载插件后原生侧栏自动恢复。'),
         h('label', { className: 'orch-row', style: { cursor: 'pointer', gap: 8 } },
-          h('input', { type: 'checkbox', 'data-orch': 'show-internal-toggle', checked: show, onChange: (e) => writeShowInternal(!!(e && e.target && e.target.checked)) }),
-          h('span', { style: { fontSize: 12 } }, '显示内部会话（成员 / 归档负责人 / 角色工作区）')))
+          h('input', { type: 'checkbox', 'data-orch': 'show-archived-toggle', checked: show, onChange: (e) => writeShowArchivedHidden(!!(e && e.target && e.target.checked)) }),
+          h('span', { style: { fontSize: 12 } }, '显示已归档/隐藏项（归档负责人 / 旧会话）')))
     }
     function Page(props) {
       const [snap, setSnap] = useState(snapshot)
@@ -2512,35 +2518,41 @@ window.__ModuleLoader__.load({
       if (view === 'workbench') return null
       return h(React.Fragment, null, h('style', null, VIEW_CSS), h('button', { type: 'button', className: 'orch-return-btn', title: '返回项目工作台', 'aria-label': '返回项目工作台', 'data-orch': 'return', onClick: () => writeView('workbench') }, '← 返回项目'))
     }
-    // v1.1.0 原生侧栏隐藏：内部成员会话、归档/空壳旧负责人、角色工作区；只显示有效负责会话与普通用户工作区。
+    // v1.1.1 原生侧栏隐藏：只隐藏明确归档/退役/隐藏的旧项（归档/空壳负责人、其名下已归档成员的旧会话、退役/旧版会话、旧版工作区）。
+    // 所有未归档的成员会话（含常驻成员会话）及其角色工作区一律保持显示——不再有“未归档但被插件默认隐藏”的内部会话。
     // 纯插件自有 <style>（id=dsh-orchestrator-sidebar-hide），不修改原生源码；禁用/卸载插件时 effect 清理即恢复原生侧栏。
     function computeSidebarHidden(st) {
       const hiddenSessions = []; const hiddenWorkspaces = []
       if (!st || typeof st !== 'object') return { sessions: hiddenSessions, workspaces: hiddenWorkspaces }
       const seenS = new Set(); const seenW = new Set()
-      let activeLeads = null
-      if (Array.isArray(st.leads)) activeLeads = new Set(st.leads.filter(Boolean).map((l) => String(l.id)))
-      else {
-        // 完整 state（无 leads 字段）时的等价推导：非归档且有至少一个项目的负责人会话
-        const archived = new Set()
-        if (Array.isArray(st.archivedLeads)) { for (const a of st.archivedLeads) { if (a && a.id) archived.add(String(a.id)) } }
-        else if (st.archivedLeads && typeof st.archivedLeads === 'object') { for (const k of Object.keys(st.archivedLeads)) archived.add(String(k)) }
-        activeLeads = new Set()
-        for (const p of Object.values(st.projects || {})) { if (p && p.ownerSessionId) { const oid = String(p.ownerSessionId); if (!archived.has(oid)) activeLeads.add(oid) } }
+      const archivedIds = new Set()
+      if (Array.isArray(st.archivedLeads)) { for (const a of st.archivedLeads) { if (a && a.id) archivedIds.add(String(a.id)) } }
+      else if (st.archivedLeads && typeof st.archivedLeads === 'object') { for (const k of Object.keys(st.archivedLeads)) archivedIds.add(String(k)) }
+      let validLeads
+      if (Array.isArray(st.leads)) {
+        validLeads = new Set(st.leads.filter(Boolean).map((l) => String(l.id)))
+      } else {
+        // 完整 state（无 leads 字段）时的等价推导：未归档且有项目的负责人
+        validLeads = new Set()
+        for (const p of Object.values(st.projects || {})) { if (p && p.ownerSessionId) { const oid = String(p.ownerSessionId); if (!archivedIds.has(oid)) validLeads.add(oid) } }
       }
       for (const rec of Object.values(st.sessions || {})) {
         if (!rec || !rec.id) continue
         const id = String(rec.id); if (seenS.has(id)) continue
         const kind = rec.kind
+        const retired = kind === 'retired' || kind === 'legacy' || !!rec.retiredAt
+        const archived = !!rec.archived || archivedIds.has(id)
         let hide = false
-        if (kind === 'worker' || kind === 'retired' || kind === 'legacy') hide = true
-        else if (kind === 'coordinator' && !activeLeads.has(id)) hide = true
+        if (retired || archived) hide = true
+        else if (kind === 'coordinator') hide = !validLeads.has(id) // 归档或空壳负责人（非有效负责人）
+        else if (rec.ownerLeadId || rec.parentSessionId) hide = !validLeads.has(String(rec.ownerLeadId || rec.parentSessionId)) // 归属已归档/隐藏负责人的旧子会话随之隐藏
         if (hide) { seenS.add(id); hiddenSessions.push(id) }
       }
       for (const wr of Object.values(st.workspaces || {})) {
         if (!wr || !wr.id) continue
         const id = String(wr.id); if (seenW.has(id)) continue
-        if (wr.kind === 'role' || wr.kind === 'task-legacy') { seenW.add(id); hiddenWorkspaces.push(id) }
+        if (wr.kind === 'role' && (wr.archived || wr.hidden || wr.retiredAt)) { seenW.add(id); hiddenWorkspaces.push(id); continue }
+        if (wr.kind === 'task-legacy' || wr.kind === 'legacy' || wr.kind === 'retired' || wr.archived || wr.hidden) { seenW.add(id); hiddenWorkspaces.push(id) }
       }
       return { sessions: hiddenSessions, workspaces: hiddenWorkspaces }
     }
@@ -2557,7 +2569,7 @@ window.__ModuleLoader__.load({
       const elId = 'dsh-orchestrator-sidebar-hide'
       let el = document.getElementById(elId)
       let css = ''
-      if (st && !readShowInternal()) css = buildSidebarHideCss(computeSidebarHidden(st))
+      if (st && !readShowArchivedHidden()) css = buildSidebarHideCss(computeSidebarHidden(st))
       if (!css) { if (el) el.remove(); return }
       if (!el) { el = document.createElement('style'); el.id = elId; el.setAttribute('data-orch', 'sidebar-hide'); document.head.appendChild(el) }
       if (el.textContent !== css) el.textContent = css
@@ -2595,7 +2607,7 @@ window.__ModuleLoader__.load({
       el.textContent = buildBadgeCss(mainId, legacySessions, leadWait)
     }
     if (typeof globalThis !== 'undefined' && globalThis.__ORCH_CLIENT_TEST__) {
-      globalThis.__ORCH_CLIENT_TEST__ = { V10LeadCard, v10PopoverLayout, v10PopoverStyle, v10CanPortal, v10LeadTone, v10LeadStateText, ArchivesPanel, mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState, computeSidebarHidden, buildSidebarHideCss, updateSidebarHidden, readShowInternal, writeShowInternal, onShowInternal, SHOW_INTERNAL_KEY, SidebarVisibilityPanel }
+      globalThis.__ORCH_CLIENT_TEST__ = { V10LeadCard, v10PopoverLayout, v10PopoverStyle, v10CanPortal, v10LeadTone, v10LeadStateText, ArchivesPanel, mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState, computeSidebarHidden, buildSidebarHideCss, updateSidebarHidden, readShowArchivedHidden, writeShowArchivedHidden, onShowArchivedHidden, SHOW_ARCHIVED_KEY, readShowInternal, writeShowInternal, onShowInternal, SHOW_INTERNAL_KEY, SidebarVisibilityPanel }
     }
     return {
       inject: ['slots', 'contextMenus', 'uiWorkspace', 'layout'],

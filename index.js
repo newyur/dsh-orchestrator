@@ -3298,7 +3298,7 @@ export function apply(ctx, config = {}) {
     const sessions = {}
     for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id], kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
     const workspaces = {}
-    for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked }
+    for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked, archived: !!wr.archived, hidden: !!wr.hidden, retiredAt: wr.retiredAt || null }
     const projects = {}
     const recentByProject = {}
     for (const t of tasks) {

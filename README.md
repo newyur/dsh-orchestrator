@@ -1,6 +1,6 @@
-# DSH Orchestrator · v1.1.0 AI 项目指挥台（单岗位常驻成员会话 · 原生侧栏隐藏 · 归档级联隐藏 · 极简图标负责人卡 · 顶层浮窗 · 动态赛博 HUD）
+# DSH Orchestrator · v1.1.1 AI 项目指挥台（单岗位常驻成员会话 · 侧栏只隐藏归档项 · 归档级联隐藏 · 极简图标负责人卡 · 顶层浮窗 · 动态赛博 HUD）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.1.0**（v1.1 单岗位常驻成员会话、原生侧栏隐藏、成员口径与迁移清理脚本；见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.1.1**（v1.1.1 侧栏只隐藏已归档/已退役/隐藏项，未归档子会话与角色工作区默认显示；见第 18 节。v1.1.0 单岗位常驻成员会话、成员口径与迁移清理脚本见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -319,6 +319,14 @@ node test-v10-client.mjs
 
 - **责任跟岗位走**：每个有效负责人下，每个专长岗位只有一条常驻成员会话（按 `ownerLeadId` + `specialtyRef` 查找，跨该负责人名下所有项目复用；该成员正忙时新任务排队等待，一个成员同一时间只执行一个任务，不自动分身、不自动扩容）。成员会话记录 `ownerLeadId`/`specialtyRef`/`resident`/`seat`；新任务默认作为任务还是新项目仍由负责人判断（提示词写明，不设代码硬规则）。
 - **成员口径**：负责人卡/浮窗/详情的成员数 = 该负责人名下真实常驻成员会话数（`counts.members` / `counts.residentMembers` / `counts.experts`），标签统一为「成员」/「在岗成员」，不再显示岗位/线程双计数或整段职责。
-- **原生侧栏隐藏**：插件用自有 `<style id="dsh-orchestrator-sidebar-hide">` 按原生行 `data-row-key="session:<id>"` / `workspace:<id>"` 隐藏内部成员会话、空壳/已归档负责人会话、角色工作区；只显示有效负责人会话与普通用户工作区，不物理删除、不改原生。高级管理 →「侧栏显示」提供默认关闭的「显示内部会话」开关（localStorage 键 `dsh-orchestrator.showInternal`）；卸载/禁用插件即恢复原生（样式随 effect 清理）。
+- **原生侧栏隐藏（v1.1.1 调整）**：插件用自有 `<style id="dsh-orchestrator-sidebar-hide">` 按原生行 `data-row-key="session:<id>"` / `workspace:<id>"` 只隐藏已归档/已退役/隐藏的旧项（已归档负责人会话及其旧子会话、空壳负责人、retired/legacy 会话、已归档角色工作区与 task-legacy 旧工作区）；所有未归档的子会话（常驻成员会话）及其角色工作区、有效负责人会话与普通用户工作区默认正常显示。高级管理 →「侧栏显示」提供默认关闭的「显示已归档/隐藏项」开关（localStorage 键 `dsh-orchestrator.showArchivedHidden`，旧键/旧导出名保留为别名）；卸载/禁用插件即恢复原生（样式随 effect 清理）。
 - **清理计划与脚本（本轮不碰真实数据）**：`delivery-v11/analysis/` 为真实 state/native session 目录只读快照分析；`delivery-v11/migration-plan.json` 为确定性清理计划（保留 5 条常驻席位：负责人1 2 条、负责人2 1 条、负责人3 2 条；删除多余 worker；历史任务按 `project.ownerSessionId`+`specialtyRef` 重映射到常驻席位；4 条无项目孤儿已完成任务保留原引用并加 `migrationNote`；成员与〔调研〕工作区规范化改名；native 工作区索引同步）。脚本 `delivery-v11/scripts/v11-migrate.mjs` 默认 dry-run，`--apply` 需在停宿主并备份后执行（自动备份 state 与 native 会话目录，拒绝删除保护会话/当前运行宿主；`--protect` 可指定当前运行脚本宿主会话）。`--verify` 校验清理后不变量。
 - **验证**：隔离 home 副本（真实 state + native session 目录复制）跑通 `--apply` → 三位负责人成员 5 条（2/1/2）、命名「负责人N · 岗位」、无悬挂任务引用、历史任务保留；隔离宿主（3109）+ 无头 Chrome E2E 验证首页卡/浮窗/详情成员口径、原生侧栏隐藏与开关、打开成员会话触发原生改名落地、console/page 错误 0。测试：`test-v11.mjs`（T1 常驻复用/串行排队、T2 原生改名同步、T3 原生归档级联与恢复不重跑、T4 空壳隐藏/异常保留、T5 隔离与迁移）与 `test-v11-client.mjs`（侧栏隐藏 CSS/开关/兼容）及全部旧测试通过（`test-v07.mjs` 已知退出不返回，用 timeout 运行）。
+
+
+## 18. v1.1.1 侧栏只隐藏已归档/已退役/隐藏项（不再隐藏未归档子会话）
+
+- **用户要求（m07336）**：不要隐藏未归档的子会话。原生侧栏必须显示所有未归档的成员会话（5 条常驻成员）及其所在角色工作区；只隐藏明确 archived/hidden/retired/legacy 的旧项（已归档负责人、其旧子会话、旧 task-legacy 工作区）。
+- **实现**：`computeSidebarHidden` 以 `archivedLeads` + 会话/工作区自身 `archived`/`hidden`/`retiredAt` 标志为准，只有有效负责人（`summary.leads` 或回退：未归档且有项目的负责人）之外的 coordinator 才隐藏；未归档 worker（不论常驻或旧线程、是否有项目）一律可见。`summary.workspaces` 增加 `archived/hidden/retiredAt` 透传。
+- **开关**：`SHOW_ARCHIVED_KEY = dsh-orchestrator.showArchivedHidden`，`readShowArchivedHidden/writeShowArchivedHidden/onShowArchivedHidden`；旧 `SHOW_INTERNAL_KEY/readShowInternal/...` 保留为别名；面板文案改为「显示已归档/隐藏项（归档负责人 / 旧会话）」并列出当前隐藏的旧会话/旧工作区数量；默认关闭（=隐藏归档项），开启后归档/隐藏项恢复显示。
+- **测试**：`test-v11-client.mjs`（63 断言）新增回归：5 常驻成员与角色工作区不在 hide CSS；隐藏集合只含 archived/retired/legacy/隐藏在项；开关只控制归档隐藏项、默认关、开=移除样式、关=重新注入；full-state 回退与面板文案。全量旧测试通过（`test-v07.mjs` 用 timeout）。
