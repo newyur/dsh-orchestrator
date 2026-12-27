@@ -75,6 +75,7 @@ function normalize(raw) {
   s.sessions = s.sessions || {}
   s.tasks = s.tasks || {}
   s.projects = s.projects || {}
+  for (const p of Object.values(s.projects)) { if (!p || typeof p !== 'object') continue; if (!Array.isArray(p.updates)) p.updates = []; if (!Array.isArray(p.members)) p.members = []; if (!p.accessMode) p.accessMode = 'full' }
   s.entities = entityBase.normalizeEntities(raw && raw.entities)
   s.inbox = Array.isArray(s.inbox) ? s.inbox : []
   s.memoryCandidates = Array.isArray(s.memoryCandidates) ? s.memoryCandidates : []
@@ -169,8 +170,8 @@ function normalize(raw) {
 
 // ===== v0.8 AI 项目指挥台：项目信号推导（顶层状态优先级 / 等待分类 / 团队聚合） =====
 export const PROJECT_STATE_LABELS = { awaiting_user: '等你决定', error: '异常', paused: '已暂停', active: '推进中', lead_idle: '待负责人推进', done: '已完成', cancelled: '已取消' }
-export const TEAM_STATE_LABELS = { lost: '会话失联', running: '执行中', submitted: '待验收', blocked: '待指示', needs_report: '待补交付', interrupted: '中断待确认', queued: '排队中', waiting: '等前置任务' }
-const TEAM_STATE_ORDER = ['lost', 'running', 'submitted', 'blocked', 'needs_report', 'interrupted', 'queued', 'waiting']
+export const TEAM_STATE_LABELS = { lost: '会话失联', running: '执行中', submitted: '待验收', blocked: '待指示', needs_report: '待补交付', interrupted: '中断待确认', queued: '排队中', waiting: '等前置任务', idle: '待命' }
+const TEAM_STATE_ORDER = ['lost', 'running', 'submitted', 'blocked', 'needs_report', 'interrupted', 'queued', 'waiting', 'idle']
 function clipLine(v, n) { const s = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s }
 export function taskWaitCategory(t, lostSessions) {
   if (!t) return null
@@ -226,6 +227,35 @@ export function deriveProjectSignal(p, allTasks, sessions, roles, questions, pro
       if (newIdx >= 0 && (curIdx < 0 || newIdx < curIdx)) { const n = cur.taskCount; Object.assign(cur, entry, { taskCount: n }) }
     }
   }
+  // v0.9：已分配的固定专家即使当前没有活跃任务，也留在团队里显示为「待命」，不因项目空闲而消失。
+  const idleKeyOf = (sid, rec, seatHint) => sid || (rec && rec.id) || ('name:' + ((rec && rec.name) || '') + ':' + ((rec && rec.roleRef) || '') + ':' + (seatHint || 1))
+  const addIdleExpert = (sid, rec, seatHint, source) => {
+    if (rec && rec.kind && rec.kind !== 'worker') return
+    const key = idleKeyOf(sid, rec, seatHint)
+    if (!key || teamMap.has(key)) return
+    const mine = tasks.filter((t) => (sid && t.sessionId === sid) || (!sid && rec && t.assigneeName === rec.name)).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+    const last = mine[0] || null
+    const doneCount = mine.filter((t) => t.status === 'completed').length
+    const rr = rec && rec.roleRef
+    teamMap.set(key, {
+      key, sessionId: sid || (rec && rec.id) || null, name: (rec && rec.name) || (last && last.assigneeName) || '成员',
+      roleRef: rr || (last && last.roleRef) || null,
+      roleLabel: (rec && (rec.roleLabel || (rr && roles && roles[rr] && roles[rr].label))) || (last && last.roleLabel) || (rr && roles && roles[rr] && roles[rr].label) || '',
+      specialtyRef: (rec && rec.specialtyRef) || (last && last.specialtyRef) || null,
+      specialtyLabel: (rec && rec.specialtyLabel) || (last && last.specialtyLabel) || null,
+      seat: Number((rec && rec.seat) || (last && last.seat) || seatHint || 1) || 1,
+      state: 'idle', stateLabel: TEAM_STATE_LABELS.idle, category: 'idle', taskId: null, taskTitle: '',
+      lastTaskTitle: last ? clipLine(last.title, 80) : '', lastTaskStatus: last ? last.status : null,
+      progress: doneCount ? ('已完成 ' + doneCount + ' 个任务' + (last && last.lastProgress ? ' · ' + clipLine(last.lastProgress, 80) : '')) : '待命，尚无任务记录',
+      updatedAt: (rec && rec.updatedAt) || (last && last.updatedAt) || null,
+      lastActivityAt: (rec && (rec.lastUpdateAt || rec.updatedAt)) || (last && ((last.activity && last.activity.lastActivityAt) || last.updatedAt)) || null,
+      taskCount: mine.length, source,
+    })
+  }
+  const seen = new Set()
+  for (const sid of (Array.isArray(p.members) ? p.members : [])) { seen.add(sid); addIdleExpert(sid, sMap[sid] || null, null, 'member') }
+  for (const rec of Object.values(sMap)) { if (rec && rec.kind === 'worker' && rec.projectId === p.id) { seen.add(rec.id); addIdleExpert(rec.id, rec, rec.seat, 'session') } }
+  for (const t of tasks) { if (t.sessionId && !seen.has(t.sessionId) && !teamMap.has(t.sessionId)) { seen.add(t.sessionId); addIdleExpert(t.sessionId, sMap[t.sessionId] || null, t.seat, 'task') } }
   const team = Array.from(teamMap.values())
   team.sort((a, b) => { const ai = TEAM_STATE_ORDER.indexOf(a.state); const bi = TEAM_STATE_ORDER.indexOf(b.state); return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) })
   const ownerRec = p.ownerSessionId ? sMap[p.ownerSessionId] : null
@@ -264,7 +294,113 @@ export function deriveProjectSignal(p, allTasks, sessions, roles, questions, pro
   const dt = doneTasks[0]
   const latestDone = dt ? { taskId: dt.id, title: clipLine(dt.title, 80), assigneeName: dt.assigneeName || '', completedAt: dt.completedAt || dt.updatedAt || null } : null
   if (latestDone && latestDone.completedAt) bumpTime(latestDone.completedAt)
-  return { state, stateLabel: PROJECT_STATE_LABELS[state], waiting, team, owner, stuck, lastActivityAt, latestDone, activeCount: waiting.running + waiting.queued + waiting.dependency }
+  return { state, stateLabel: PROJECT_STATE_LABELS[state], waiting, team, owner, stuck, lastActivityAt, latestDone, activeCount: waiting.running + waiting.queued + waiting.dependency, openTaskCount: waiting.running + waiting.queued + waiting.dependency + waiting.review + waiting.owner + waiting.interrupt + waiting.lost + waiting.failed + waiting.question * 0 + waiting.proposal * 0 }
+}
+
+// ===== v0.9 负责人 → 专家团队 → 项目：组织视图轻量推导 =====
+export const LEAD_STATE_LABELS = { awaiting_user: '等你决定', working: '处理中', idle: '空闲', error: '异常' }
+const EXPERT_STATE_ORDER = ['lost', 'interrupted', 'blocked', 'needs_report', 'submitted', 'running', 'waiting', 'queued', 'idle']
+export function leadDisplayName(rec, roles) {
+  if (!rec) return '未登记负责人'
+  const roleLabel = rec.roleLabel || (rec.roleRef && roles && roles[rec.roleRef] && (roles[rec.roleRef].label || roles[rec.roleRef].name)) || '总控'
+  let name = String(rec.name || '').replace(/^〔[^〕]*〕\s*/u, '').trim()
+  for (let i = 0; i < 4; i++) {
+    const before = name
+    name = name.replace(/^总控[\s:：·\-—]+/u, '').replace(/^负责人[\s:：·\-—]+/u, '').trim()
+    if (roleLabel && name.startsWith(roleLabel)) name = name.slice(roleLabel.length).replace(/^[\s:：·\-—]+/u, '').trim()
+    if (name === before) break
+  }
+  if (!name) name = '负责人 ' + String(rec.id || '').slice(0, 8)
+  return name
+}
+export function deriveLeads(input = {}) {
+  const sMap = input.sessions || {}
+  const roles = input.roles || {}
+  const specialties = input.specialties || {}
+  const entities = input.entities || {}
+  const projectMap = input.projects || {}
+  const mainId = input.mainWorkspaceId || null
+  const projectList = Object.values(projectMap).filter(Boolean)
+  const roleName = (ref) => (roles[ref] && (roles[ref].label || roles[ref].name)) || ref || '负责人'
+  const ids = []
+  const add = (id) => { if (id && !ids.includes(id)) ids.push(id) }
+  for (const rec of Object.values(sMap)) { if (rec && rec.kind === 'coordinator' && !rec.retiredAt && (!mainId || rec.workspaceId === mainId)) add(rec.id) }
+  for (const p of projectList) if (p.ownerSessionId) add(p.ownerSessionId)
+  const out = []
+  for (const id of ids) {
+    const rec = sMap[id] || null
+    const myProjects = projectList.filter((p) => p.ownerSessionId === id).sort((a, b) => {
+      const ka = LEAD_STATE_LABELS[a.state] ? 0 : 1, kb = LEAD_STATE_LABELS[b.state] ? 0 : 1
+      return kb - ka || String(b.lastActivityAt || b.updatedAt || '').localeCompare(String(a.lastActivityAt || a.updatedAt || ''))
+    })
+    const rr = (rec && rec.roleRef) || (roles.dispatcher ? 'dispatcher' : null)
+    const roleLabel = (rec && rec.roleLabel) || roleName(rr)
+    const dutyFull = (entities.sessions && entities.sessions[id] && entities.sessions[id].roleCard && entities.sessions[id].roleCard.instructions) || (rec && entities.workspaces && entities.workspaces[rec.workspaceId] && entities.workspaces[rec.workspaceId].roleCard && entities.workspaces[rec.workspaceId].roleCard.instructions) || (roles[rr] && roles[rr].instructions) || '负责项目拆解、分派与验收'
+    const totals = { question: 0, proposal: 0, review: 0, owner: 0, running: 0, queued: 0, dependency: 0, interrupt: 0, lost: 0, failed: 0 }
+    const expertMap = new Map()
+    const projectsOut = []
+    let lastActivityAt = (rec && (rec.lastUpdateAt || rec.updatedAt)) || null
+    for (const p of myProjects) {
+      const w = p.waiting || {}
+      for (const k of Object.keys(totals)) totals[k] += Number(w[k]) || 0
+      const myTasks = (input.tasks || []).filter((t) => t && t.projectId === p.id)
+      const completed = myTasks.filter((t) => t.status === 'completed').length
+      const cancelled = myTasks.filter((t) => t.status === 'cancelled').length
+      const active = myTasks.length - completed - cancelled - myTasks.filter((t) => t.status === 'failed').length
+      if (p.lastActivityAt && String(p.lastActivityAt) > String(lastActivityAt || '')) lastActivityAt = p.lastActivityAt
+      projectsOut.push({ id: p.id, title: p.title, status: p.status, state: p.state || '', stateLabel: p.stateLabel || '', stuck: p.stuck || null, waiting: w, counts: { total: myTasks.length, completed, cancelled, active: active > 0 ? active : 0 }, updatedAt: p.updatedAt || null, lastActivityAt: p.lastActivityAt || null, teamSize: Array.isArray(p.team) ? p.team.length : 0, ownerSessionId: id })
+      for (const m of (Array.isArray(p.team) ? p.team : [])) {
+        const spRef = m.specialtyRef || null
+        const key = id + ':' + (spRef || ('role:' + (m.roleRef || '') + ':' + (m.name || '')))
+        const sp = spRef ? (specialties[spRef] || null) : null
+        const rd = roles[(sp && sp.roleRef) || m.roleRef] || null
+        const label = (sp && sp.label) || m.specialtyLabel || m.roleLabel || (rd && (rd.label || rd.name)) || '成员'
+        let ex = expertMap.get(key)
+        if (!ex) {
+          const exDuty = (sp && sp.instructions) || (rd && rd.instructions) || ''
+          ex = { key, leadId: id, specialtyRef: spRef, roleRef: (sp && sp.roleRef) || m.roleRef || null, label, name: /专家$/.test(label) ? label : (label + '专家'), duty: clipLine(exDuty, 120), dutyFull: String(exDuty || '').slice(0, 2000), state: 'idle', stateLabel: TEAM_STATE_LABELS.idle, threads: [], projectIds: [], counts: { projects: 0, activeThreads: 0, tasks: 0, done: 0 }, lastActivityAt: null }
+          expertMap.set(key, ex)
+        }
+        const st = TEAM_STATE_LABELS[m.state] ? m.state : 'idle'
+        if (!ex.threads.some((t) => t.projectId === p.id && t.sessionId === (m.sessionId || null) && t.state === st)) {
+          ex.threads.push({ projectId: p.id, projectTitle: p.title || '', projectStatus: p.status || '', sessionId: m.sessionId || null, state: st, stateLabel: TEAM_STATE_LABELS[st], taskId: m.taskId || null, taskTitle: m.taskTitle || '', lastTaskTitle: m.lastTaskTitle || '', progress: m.progress || '', updatedAt: m.updatedAt || m.lastActivityAt || null, lastActivityAt: m.lastActivityAt || m.updatedAt || null })
+        }
+        if (!ex.projectIds.includes(p.id)) ex.projectIds.push(p.id)
+        ex.counts.tasks += Number(m.taskCount) || 0
+        const oldIdx = EXPERT_STATE_ORDER.indexOf(ex.state); const newIdx = EXPERT_STATE_ORDER.indexOf(st)
+        if (newIdx >= 0 && (oldIdx < 0 || newIdx < oldIdx)) { ex.state = st; ex.stateLabel = TEAM_STATE_LABELS[st] }
+        const at = m.lastActivityAt || m.updatedAt || null
+        if (at && String(at) > String(ex.lastActivityAt || '')) ex.lastActivityAt = at
+      }
+    }
+    const experts = Array.from(expertMap.values())
+    for (const ex of experts) {
+      ex.counts.projects = ex.projectIds.length
+      ex.counts.activeThreads = ex.threads.filter((t) => t.state !== 'idle').length
+    }
+    experts.sort((a, b) => { const ai = EXPERT_STATE_ORDER.indexOf(a.state); const bi = EXPERT_STATE_ORDER.indexOf(b.state); return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || String(a.name).localeCompare(String(b.name)) })
+    const activeProjects = myProjects.filter((p) => !['done', 'cancelled'].includes(p.status))
+    const working = totals.running + totals.queued + totals.dependency
+    let state = 'idle'
+    if (!rec || rec.lost) state = 'error'
+    else if (totals.question + totals.proposal > 0) state = 'awaiting_user'
+    else if (totals.interrupt + totals.lost + totals.failed > 0) state = 'error'
+    else if (working + totals.review + totals.owner > 0) state = 'working'
+    const currentSummary = (rec && (rec.lastUpdate || rec.lastSummary)) || ''
+    const current = currentSummary ? clipLine(currentSummary, 120) : (activeProjects.length ? ('负责 ' + activeProjects.length + ' 个进行中项目' + (experts.length ? '，' + experts.length + ' 位专家' : '')) : '暂无进行中的项目')
+    out.push({
+      id, name: rec ? leadDisplayName(rec, roles) : '失联负责人', rawName: (rec && rec.name) || '', roleRef: rr || null, roleLabel,
+      workspaceId: (rec && rec.workspaceId) || null, workspaceName: (rec && input.workspaces && input.workspaces[rec.workspaceId] && input.workspaces[rec.workspaceId].name) || '',
+      duty: clipLine(dutyFull, 120), dutyFull: String(dutyFull || '').slice(0, 2000),
+      state, stateLabel: LEAD_STATE_LABELS[state], lost: !!(rec && rec.lost), lostReason: (rec && rec.lostReason) || null, found: !!rec, frozen: !!(rec && rec.frozen),
+      summary: current, lastUpdateAt: (rec && rec.lastUpdateAt) || null,
+      counts: { projects: myProjects.length, activeProjects: activeProjects.length, experts: experts.length, workingExperts: experts.filter((e) => e.state !== 'idle').length, awaitingUser: totals.question + totals.proposal, review: totals.review, owner: totals.owner, running: totals.running, queued: totals.queued },
+      projects: projectsOut, experts, lastActivityAt,
+    })
+  }
+  const order = { awaiting_user: 0, error: 1, working: 2, idle: 3 }
+  out.sort((a, b) => (order[a.state] === undefined ? 9 : order[a.state]) - (order[b.state] === undefined ? 9 : order[b.state]) || String(b.lastActivityAt || '').localeCompare(String(a.lastActivityAt || '')))
+  return out
 }
 
 export function apply(ctx, config = {}) {
@@ -2233,7 +2369,8 @@ export function apply(ctx, config = {}) {
     return { total: ts.length, counts, needsAction: (counts.submitted || 0) + (counts.failed || 0) + (counts.blocked || 0) + (counts.needs_report || 0) + (counts.interrupted || 0) }
   }
   function projectSummary(p, full = false) {
-    return { id: p.id, title: p.title, brief: full ? (p.brief || '') : String(p.brief || '').slice(0, 260), acceptance: full ? (p.acceptance || '') : String(p.acceptance || '').slice(0, 260), status: p.status, accessMode: accessModeOf(p.accessMode), members: Array.isArray(p.members) ? p.members : [], ownerSessionId: p.ownerSessionId || null, mainWorkspaceId: p.mainWorkspaceId || null, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt }
+    const updates = Array.isArray(p.updates) ? p.updates : []
+    return { id: p.id, title: p.title, brief: full ? (p.brief || '') : String(p.brief || '').slice(0, 260), acceptance: full ? (p.acceptance || '') : String(p.acceptance || '').slice(0, 260), status: p.status, accessMode: accessModeOf(p.accessMode), members: Array.isArray(p.members) ? p.members : [], ownerSessionId: p.ownerSessionId || null, mainWorkspaceId: p.mainWorkspaceId || null, counts: countTasks(p.id), createdAt: p.createdAt, updatedAt: p.updatedAt, completedAt: p.completedAt || null, cancelledAt: p.cancelledAt || null, cancelReason: p.cancelReason || null, updates: full ? clone(updates) : clone(updates.slice(-5)) }
   }
   function normalizeProjectMembers(list) {
     if (!Array.isArray(list)) throw new Error('members 必须是数组')
@@ -2384,6 +2521,115 @@ export function apply(ctx, config = {}) {
       audit('project-create-rollback', sessionId + ' ' + (e && e.message || String(e))); save()
       throw new Error('发起项目失败（已回滚）：' + (e && e.message || String(e)))
     }
+  }
+  // v0.9：在已有负责人名下发起项目（不新建 lead 会话）；投递失败整体回滚。
+  function pickLeadForUser(ownerSessionId) {
+    const id = String(ownerSessionId || '').trim()
+    if (!id) throw new Error('请选择负责人')
+    const rec = state.sessions[id]
+    if (!rec || rec.kind !== 'coordinator' || rec.retiredAt) throw new Error('负责人会话不存在或不可用')
+    if (rec.workspaceId !== state.mainWorkspaceId) throw new Error('只能选择当前主工作区的负责人')
+    if (rec.lost) throw new Error('该负责人会话已失联，请先恢复会话或另选负责人')
+    if (rec.frozen) throw new Error('该负责人会话已冻结，请先解除冻结')
+    return rec
+  }
+  async function deliverProjectMessage(rec, p, header, messageText) {
+    let agent = ctx.agents.get(rec.id)
+    if (!agent) agent = await ensureLive(rec.id)
+    if (!agent) throw new Error('无法恢复负责人会话：' + rec.id)
+    if (typeof agent.followup !== 'function') throw new Error('当前 Agent 不支持投递消息')
+    const dm = addTaskMessage(rec, { id: p.id, title: p.title }, header + messageText, randomUUID())
+    agent.followup(dm)
+    return agent
+  }
+  async function createProjectForLead(body) {
+    const title = text(body.title, 120)
+    const brief = text(body.brief, 12000)
+    const acceptance = optionalText(body.acceptance, 8000)
+    const accessMode = body.accessMode === undefined || body.accessMode === '' ? 'full' : String(body.accessMode)
+    if (!ACCESS_MODES.includes(accessMode)) throw new Error('accessMode 只能是 full 或 workspace')
+    if (!state.preferences.onboarding.completed) throw new Error('请先完成调度台初始化（模型与预设选择）再发起项目')
+    if (!state.mainWorkspaceId) throw new Error('还没有设置主工作区，无法发起新项目')
+    const lead = pickLeadForUser(body.ownerSessionId || body.leadId || body.sessionId)
+    const activeCount = Object.values(state.projects).filter((p) => p && p.ownerSessionId === lead.id && !TERMINAL_PROJECT.includes(p.status)).length
+    if (activeCount >= 30) throw new Error('该负责人名下进行中的项目已达 30 个，请先完成或终止部分项目')
+    const at = now()
+    const projectId = shortId('proj')
+    const p = { id: projectId, title, brief, acceptance, status: 'in_progress', accessMode: accessModeOf(accessMode), members: [], ownerSessionId: lead.id, mainWorkspaceId: state.mainWorkspaceId, createdAt: at, updatedAt: at, createdBy: 'user', updatedBy: 'user', updates: [] }
+    const msgText = '用户在你名下（已有负责人会话，未新建负责人）发起了一个新项目，请负责推进：\n\n项目名称：' + title + '\n\n项目目标：\n' + brief + (acceptance ? '\n\n验收标准：\n' + acceptance : '') + '\n\n工作方式：先查看自己的项目（orch_project list/get），用 orch_dispatch 分派成员；你只协调不亲自执行。需要用户拍板或补充信息时，先调用 orch_ask_user 登记问题，再在本会话里直接向用户提问。'
+    try {
+      state.projects[projectId] = p
+      entityBase.ensureProject(state.entities, projectId, { title, createdAt: at, updatedAt: at })
+      await deliverProjectMessage(lead, p, '【新项目】', msgText)
+      lead.updatedAt = at
+      audit('project-created-by-user', projectId + ' ' + title + ' owner=' + lead.id + ' reuse-lead'); save()
+      const pub = getPublicState(); pub.data.created = { projectId, sessionId: lead.id, reusedLead: true }; return pub
+    } catch (e) {
+      delete state.projects[projectId]
+      try { if (state.entities.projects) delete state.entities.projects[projectId] } catch { /* ignore */ }
+      audit('project-create-rollback', projectId + ' ' + (e && e.message || String(e))); try { save() } catch { /* ignore */ }
+      throw new Error('发起项目失败（已回滚）：' + (e && e.message || String(e)))
+    }
+  }
+  async function appendProjectInstruction(body) {
+    const p = state.projects[String(body.projectId || body.id || '')]
+    if (!p) throw new Error('项目不存在')
+    if (TERMINAL_PROJECT.includes(p.status)) throw new Error('项目已结束（' + p.status + '），不能追加内容')
+    if (!p.ownerSessionId) throw new Error('该项目没有负责人会话，无法追加内容')
+    const lead = pickLeadForUser(p.ownerSessionId)
+    const raw = body.instruction !== undefined ? body.instruction : (body.content !== undefined ? body.content : body.text)
+    const instruction = text(raw, 8000)
+    const at = now()
+    const entry = { id: shortId('upd'), type: 'instruction', text: instruction, at, by: 'user' }
+    if (!Array.isArray(p.updates)) p.updates = []
+    p.updates.push(entry)
+    if (p.updates.length > 100) p.updates = p.updates.slice(-100)
+    p.updatedAt = at; p.updatedBy = 'user'
+    try {
+      await deliverProjectMessage(lead, p, '【追加内容】', '项目「' + p.title + '」（' + p.id + '）新增用户要求：\n\n' + instruction + '\n\n请更新项目计划并安排相应工作；需要用户拍板时先登记问题再询问。')
+      audit('project-instruction', p.id + ' ' + entry.id + ' ' + instruction.slice(0, 80)); save()
+      const pub = getPublicState(); pub.data.instruction = clone(entry); pub.data.sessionId = lead.id; return pub
+    } catch (e) {
+      p.updates = p.updates.filter((u) => u.id !== entry.id)
+      audit('project-instruction-rollback', p.id + ' ' + (e && e.message || String(e))); try { save() } catch { /* ignore */ }
+      throw new Error('追加内容失败（已回滚）：' + (e && e.message || String(e)))
+    }
+  }
+  function completeProject(body) {
+    const p = state.projects[String(body.projectId || body.id || '')]
+    if (!p) throw new Error('项目不存在')
+    if (TERMINAL_PROJECT.includes(p.status)) throw new Error(p.status === 'done' ? '项目已完成，无需重复操作' : '项目已终止，不能标记完成')
+    const open = Object.values(state.tasks).filter((t) => t && t.projectId === p.id && !['completed', 'cancelled'].includes(t.status))
+    if (open.length) throw new Error('项目还有 ' + open.length + ' 个未结束任务，不能标记完成：' + open.map((t) => '「' + t.title + '」(' + t.status + ')').join('；') + '。请先验收或取消这些任务。')
+    const at = now()
+    p.status = 'done'; p.completedAt = at; p.completedBy = 'user'; p.updatedAt = at; p.updatedBy = 'user'
+    audit('project-completed', p.id + ' ' + p.title); save()
+    return getPublicState()
+  }
+  async function terminateProject(body) {
+    const p = state.projects[String(body.projectId || body.id || '')]
+    if (!p) throw new Error('项目不存在')
+    if (TERMINAL_PROJECT.includes(p.status)) throw new Error(p.status === 'cancelled' ? '项目已终止，无需重复操作' : '项目已完成，不能终止')
+    const reason = optionalText(body.reason, 500) || '项目由用户终止'
+    const at = now()
+    const cancelled = []
+    for (const t of Object.values(state.tasks)) {
+      if (!t || t.projectId !== p.id) continue
+      if (['completed', 'cancelled'].includes(t.status)) continue
+      const prev = t.status
+      try { if (typeof clearSubmission === 'function') clearSubmission(t) } catch { /* ignore */ }
+      t.status = 'cancelled'; t.result = '项目已终止'; t.cancelledAt = at; t.cancelReason = reason; t.queueReason = undefined; t.updatedAt = at
+      t.submission = null; t.submittedAt = null; t.acceptedAt = null
+      cancelled.push(t.id)
+      audit('task-cancelled-project', t.id + ' from=' + prev + ' by=terminate')
+      if (t.sessionId) {
+        const live = ctx.agents.get(t.sessionId)
+        if (live && live.status === 'running' && typeof live.cancel === 'function') { try { live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent on terminate failed', t.sessionId, e && e.message || String(e)) } }
+      }
+    }
+    p.status = 'cancelled'; p.cancelledAt = at; p.cancelledBy = 'user'; p.cancelReason = reason; p.updatedAt = at; p.updatedBy = 'user'
+    audit('project-terminated', p.id + ' ' + p.title + ' cancelledTasks=' + cancelled.length); save()
+    const pub = getPublicState(); pub.data.terminated = { projectId: p.id, cancelledTasks: cancelled }; return pub
   }
   function projectTool(caller, args) {
     const c = state.sessions[caller]
@@ -2800,12 +3046,15 @@ export function apply(ctx, config = {}) {
       const signal = deriveProjectSignal(p, tasks, sessions, state.roles, Object.values(state.userQuestions), state.roleProposals)
       projects[p.id] = Object.assign(projectSummary(p), { recent: rec ? { title: String(rec.title || '').slice(0, 120), status: rec.status, lastProgress: String(rec.lastProgress || rec.blocker || rec.error || '').slice(0, 200), updatedAt: rec.updatedAt || null, assigneeName: rec.assigneeName || null } : null }, signal)
     }
+    const specialtiesOut = Object.fromEntries(Object.values(state.specialties).map((sp) => [sp.id, specialtySummary(sp)]))
+    let leads = []
+    try { leads = deriveLeads({ sessions, projects, tasks, roles: state.roles, specialties: specialtiesOut, workspaces, entities: state.entities, mainWorkspaceId: state.mainWorkspaceId }) } catch (e) { warn('deriveLeads failed', e && e.message || String(e)) }
     const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
     return { ok: true, data: {
       version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
       config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
       workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
-      specialties: Object.fromEntries(Object.values(state.specialties).map((sp) => [sp.id, specialtySummary(sp)])), roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
+      specialties: specialtiesOut, leads, roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
       leadWait: clone(state.leadWait), userQuestions: clone(Object.values(state.userQuestions).filter((q) => q.status === 'open')), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
     } }
   }
@@ -2856,6 +3105,10 @@ export function apply(ctx, config = {}) {
     if (writeBlocked) throw new Error('编排状态存储不可用，已停止写入：' + (fatalError || '写入保护已启用') + ' 请修复或恢复 state.json 后重启 DSH。')
     if (action === 'refreshOptions') { await refreshOptions(true); return getPublicState() }
     if (action === 'createProject') { return createProjectFromWorkbench(body) }
+    if (action === 'createProjectForLead') { return createProjectForLead(body) }
+    if (action === 'appendProjectInstruction') { return appendProjectInstruction(body) }
+    if (action === 'completeProject') { return completeProject(body) }
+    if (action === 'terminateProject') { return terminateProject(body) }
     if (action === 'promoteLegacySession') { promoteLegacySession(String(body.sessionId || '')); return getPublicState() }
     if (action === 'saveOnboarding' || action === 'updatePreferences') { return savePreferences(body.preference || body, action) }
     if (action === 'setMain') { if (!body.workspaceId) throw new Error('缺少 workspaceId'); return setMain(String(body.workspaceId), { handover: body.handover === true }) }

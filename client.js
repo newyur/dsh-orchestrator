@@ -668,7 +668,7 @@ window.__ModuleLoader__.load({
       done: { label: '已完成', tone: 'green', icon: 'check' },
       cancelled: { label: '已取消', tone: 'gray', icon: 'close' },
     }
-    const V8_TEAM_LABELS = { lost: '会话失联', running: '执行中', submitted: '待验收', blocked: '待指示', needs_report: '待补交付', interrupted: '中断待确认', queued: '排队中', waiting: '等前置任务', completed: '已完成', failed: '失败', cancelled: '已取消', idle: '空闲' }
+    const V8_TEAM_LABELS = { lost: '会话失联', running: '执行中', submitted: '待验收', blocked: '待指示', needs_report: '待补交付', interrupted: '中断待确认', queued: '排队中', waiting: '等前置任务', completed: '已完成', failed: '失败', cancelled: '已取消', idle: '待命' }
     const V8_TEAM_ORDER = ['lost', 'running', 'submitted', 'blocked', 'needs_report', 'interrupted', 'queued', 'waiting']
     const V8_ROLE_HINT = '项目负责人 · 负责拆解、分派与验收'
     const V8_ICONS = {
@@ -923,8 +923,192 @@ window.__ModuleLoader__.load({
       '@media (max-width: 860px) { .ov8 .ov8-grid { grid-template-columns:1fr; } }',
       '@media (max-width: 640px) { .ov8 .ov8-wrap { padding:18px 14px 44px; } .ov8 .ov8-title { font-size:26px; } .ov8 .ov8-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov8 .ov8-kpi { padding:12px; gap:10px; } .ov8 .ov8-kpi-value { font-size:20px; } .ov8 .ov8-head-actions { width:100%; } .ov8 .ov8-head-actions .ov8-btn { flex:1 1 auto; min-height:40px; } .ov8 .ov8-card-main { padding:16px; } .ov8 .ov8-card-foot { padding:10px 14px; } .ov8 .ov8-room { width:100%; border-left:0; } .ov8 .ov8-room-inner { padding:18px 16px 32px; } .ov8 .ov8-lanes { margin-left:6px; padding-left:12px; } .ov8 .ov8-card-actions { width:100%; } .ov8 .ov8-card-actions .ov8-btn { flex:1 1 auto; } .ov8 .ov8-decide-list { grid-template-columns:1fr; } }',
       '@media (prefers-reduced-motion: reduce) { .ov8 *, .ov8 *::before, .ov8 *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; } .ov8 .ov8-card:hover, .ov8 .ov8-kpi:hover, .ov8 .ov8-btn.cta:hover:not(:disabled) { transform:none; } }',
-      '@media (prefers-color-scheme: light) { .ov8 { --ov8-bg:#f2f5fb; --ov8-text:#141a28; --ov8-text-2:#3c4658; --ov8-muted:#697389; --ov8-line:rgba(20,30,50,.14); --ov8-line-2:rgba(20,30,50,.08); --ov8-panel:rgba(255,255,255,.74); --ov8-panel-2:rgba(255,255,255,.5); --ov8-shadow:0 18px 46px rgba(30,42,80,.14); background-image:radial-gradient(1100px 520px at 8% -12%, rgba(124,140,255,.22), transparent 62%), radial-gradient(900px 480px at 96% -10%, rgba(45,212,191,.16), transparent 62%), radial-gradient(760px 420px at 58% 4%, rgba(168,85,247,.12), transparent 66%); } .ov8 .ov8-title { background-image:linear-gradient(92deg,#1a2140 0%,#3f4bb8 55%,#0f8f88 100%); } .ov8 .ov8-card { background:linear-gradient(160deg, rgba(255,255,255,.86), rgba(255,255,255,.62)); } .ov8 .ov8-room { background:linear-gradient(170deg, #ffffff, #eef1f9 60%); } .ov8 .ov8-tone-cyan { --tc:#0d7f99; --tc-bg:rgba(13,127,153,.10); --tc-line:rgba(13,127,153,.28); } .ov8 .ov8-tone-violet { --tc:#5b3fd6; --tc-bg:rgba(91,63,214,.10); --tc-line:rgba(91,63,214,.28); } .ov8 .ov8-tone-amber { --tc:#9a6100; --tc-bg:rgba(154,97,0,.10); --tc-line:rgba(154,97,0,.28); } .ov8 .ov8-tone-red { --tc:#b3263b; --tc-bg:rgba(179,38,59,.10); --tc-line:rgba(179,38,59,.28); } .ov8 .ov8-tone-green { --tc:#137a4c; --tc-bg:rgba(19,122,76,.10); --tc-line:rgba(19,122,76,.28); } .ov8 .ov8-tone-gray { --tc:#4b566c; --tc-bg:rgba(75,86,108,.09); --tc-line:rgba(75,86,108,.22); } .ov8 .ov8-avatar { --tc:#5b3fd6; --tc-bg:rgba(91,63,214,.10); --tc-line:rgba(91,63,214,.28); } .ov8 .ov8-node { --tc:#5b3fd6; --tc-bg:rgba(91,63,214,.10); --tc-line:rgba(91,63,214,.28); } .ov8 .ov8-node-user { --tc:#0d7f99; --tc-bg:rgba(13,127,153,.10); --tc-line:rgba(13,127,153,.28); } .ov8 .ov8-stuck { --tc:#9a6100; --tc-bg:rgba(154,97,0,.08); --tc-line:rgba(154,97,0,.26); } .ov8 .ov8-flagsvg { color:var(--tc); } .ov8 .ov8-decide-title, .ov8 .ov8-room-decide-title { color:#5b3fd6; } .ov8 .ov8-card-foot { background:rgba(255,255,255,.35); } .ov8 .ov8-room-backdrop { background:rgba(20,28,50,.32); } .ov8 .orch-modal { background:#ffffff; } .ov8 .orch-input { background:#ffffff; } }',
     ].join('\n')
+    // ===================== v0.9 赛博朋克指挥台 · 样式 =====================
+    const V9_CSS = [
+      '.ov8 { --ov8-bg:#05070f; --ov8-text:#dbe9ff; --ov8-text-2:#a9bcdd; --ov8-muted:#6c82a6; --ov8-line:rgba(34,211,238,.26); --ov8-line-2:rgba(34,211,238,.10); --ov8-panel:rgba(10,20,40,.66); --ov8-panel-2:rgba(10,20,40,.42); --ov8-radius:4px; --ov8-shadow:0 18px 50px rgba(0,0,0,.55), 0 0 0 1px rgba(34,211,238,.07), 0 0 34px rgba(34,211,238,.07); --v9-cyan:#22d3ee; --v9-violet:#b26bff; --v9-magenta:#ff4fd8; --v9-green:#3dfca8; --v9-amber:#ffb547; --v9-red:#ff5c7a; --v9-mono:"JetBrains Mono","Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace; --v9-sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; position:relative; isolation:isolate; min-height:100vh; background:#05070f !important; color:var(--ov8-text); font-family:var(--v9-sans); }',
+      '.ov8::before { content:""; position:fixed; inset:0; z-index:-2; pointer-events:none; background: radial-gradient(1100px 620px at 10% -12%, rgba(34,211,238,.16), transparent 62%), radial-gradient(900px 520px at 100% -6%, rgba(178,107,255,.15), transparent 58%), radial-gradient(900px 600px at 50% 118%, rgba(255,79,216,.10), transparent 60%), linear-gradient(rgba(34,211,238,.05) 1px, transparent 1px) 0 0/44px 44px, linear-gradient(90deg, rgba(34,211,238,.05) 1px, transparent 1px) 0 0/44px 44px; }',
+      '.ov8::after { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; background: repeating-linear-gradient(0deg, rgba(255,255,255,.022) 0 1px, transparent 1px 3px); }',
+      '.ov8 .ov8-wrap { position:relative; max-width:1480px; margin:0 auto; padding:26px 32px 68px; overflow-x:clip; }',
+      '.ov8 .ov8-head { border-bottom:1px solid var(--ov8-line-2); padding-bottom:16px; }',
+      '.ov8 .ov8-logo { border-radius:6px; clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); color:var(--v9-cyan); background:linear-gradient(140deg, rgba(34,211,238,.18), rgba(178,107,255,.14)); border:1px solid rgba(34,211,238,.42); box-shadow:0 0 24px rgba(34,211,238,.28), inset 0 0 14px rgba(34,211,238,.12); }',
+      '.ov8 .ov8-title { font-family:var(--v9-mono); font-weight:700; letter-spacing:1.5px; background-image:linear-gradient(92deg,#eafcff 0%,#22d3ee 46%,#b26bff 82%,#ff4fd8 100%); filter:drop-shadow(0 0 14px rgba(34,211,238,.28)); }',
+      '.ov8 .ov8-title:after { content:" // COMMAND CENTER"; font-size:.36em; letter-spacing:3px; color:var(--v9-cyan); opacity:.72; vertical-align:middle; white-space:nowrap; }',
+      '.ov8 .ov8-sub { color:var(--ov9-muted); font-family:var(--v9-mono); font-size:11.5px; letter-spacing:.6px; }',
+      '.ov8 .ov8-btn { border-radius:3px; border:1px solid rgba(34,211,238,.30); background:linear-gradient(180deg, rgba(34,211,238,.10), rgba(8,16,31,.75)); color:#d7f6ff; font-family:var(--v9-mono); font-size:11.5px; letter-spacing:.4px; clip-path:polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px); transition:border-color .18s ease, box-shadow .18s ease, background .18s ease, transform .18s ease; }',
+      '.ov8 .ov8-btn:hover:not(:disabled) { background:linear-gradient(180deg, rgba(34,211,238,.22), rgba(8,16,31,.8)); border-color:var(--v9-cyan); box-shadow:0 0 16px rgba(34,211,238,.34), inset 0 0 10px rgba(34,211,238,.10); transform:translateY(-1px); }',
+      '.ov8 .ov8-btn:focus-visible { outline:2px solid var(--v9-magenta); outline-offset:2px; }',
+      '.ov8 .ov8-btn:disabled { opacity:.38; filter:grayscale(.6); }',
+      '.ov8 .ov8-btn.primary { background:linear-gradient(120deg, rgba(34,211,238,.90), rgba(64,120,255,.82)); border-color:rgba(120,230,255,.75); color:#02121a; font-weight:700; box-shadow:0 0 18px rgba(34,211,238,.32); }',
+      '.ov8 .ov8-btn.primary:hover:not(:disabled) { background:linear-gradient(120deg, rgba(110,232,255,1), rgba(120,150,255,.92)); }',
+      '.ov8 .ov8-btn.cta { background:linear-gradient(120deg, rgba(178,107,255,.92), rgba(255,79,216,.86)); border-color:rgba(255,150,240,.75); color:#0b0514; font-weight:700; height:40px; padding:0 18px; box-shadow:0 0 24px rgba(255,79,216,.34); }',
+      '.ov8 .ov8-btn.cta:hover:not(:disabled) { box-shadow:0 0 30px rgba(255,79,216,.55); }',
+      '.ov8 .ov8-btn.danger, .ov8 .ov9-btn-danger { border-color:rgba(255,92,122,.5); background:rgba(255,92,122,.10); color:#ffc2cd; }',
+      '.ov8 .ov8-btn.danger:hover:not(:disabled), .ov8 .ov9-btn-danger:hover:not(:disabled) { border-color:var(--v9-red); box-shadow:0 0 16px rgba(255,92,122,.36); background:rgba(255,92,122,.2); }',
+      '.ov8 .ov8-btn.ghost { background:transparent; border-color:rgba(34,211,238,.18); }',
+      '.ov8 .ov8-kpis { gap:12px; }',
+      '.ov8 .ov8-kpi { --tc:#22d3ee; --tc-bg:rgba(34,211,238,.07); --tc-line:rgba(34,211,238,.26); position:relative; border-radius:3px; background:linear-gradient(160deg, rgba(12,24,46,.82), rgba(6,12,24,.7)); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border:1px solid var(--tc-line); clip-path:polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px); box-shadow:inset 0 0 24px rgba(34,211,238,.05); transition:transform .18s ease, box-shadow .18s ease; }',
+      '.ov8 .ov8-kpi:hover { transform:translateY(-2px); box-shadow:0 0 22px rgba(34,211,238,.20), inset 0 0 24px rgba(34,211,238,.08); }',
+      '.ov8 .ov8-kpi.active { border-color:var(--tc); box-shadow:0 0 22px rgba(34,211,238,.32), inset 0 0 26px rgba(34,211,238,.12); }',
+      '.ov8 .ov8-kpi:before { content:""; position:absolute; left:0; top:0; width:18px; height:2px; background:var(--tc); box-shadow:0 0 8px var(--tc); }',
+      '.ov8 .ov8-kpi-value { font-family:var(--v9-mono); font-variant-numeric:tabular-nums; font-weight:700; color:#f2fbff; text-shadow:0 0 12px rgba(34,211,238,.35); }',
+      '.ov8 .ov8-kpi-label { font-family:var(--v9-mono); letter-spacing:.6px; color:#bfe6ff; }',
+      '.ov8 .ov8-kpi-hint { color:var(--ov8-muted); }',
+      '.ov8 .ov8-tone-cyan { --tc:#22d3ee; --tc-bg:rgba(34,211,238,.09); --tc-line:rgba(34,211,238,.30); }',
+      '.ov8 .ov8-tone-violet { --tc:#b26bff; --tc-bg:rgba(178,107,255,.10); --tc-line:rgba(178,107,255,.36); }',
+      '.ov8 .ov8-tone-amber { --tc:#ffb547; --tc-bg:rgba(255,181,71,.09); --tc-line:rgba(255,181,71,.32); }',
+      '.ov8 .ov8-tone-red { --tc:#ff5c7a; --tc-bg:rgba(255,92,122,.10); --tc-line:rgba(255,92,122,.36); }',
+      '.ov8 .ov8-tone-green { --tc:#3dfca8; --tc-bg:rgba(61,252,168,.08); --tc-line:rgba(61,252,168,.30); }',
+      '.ov8 .ov8-tone-gray { --tc:#8ba0c2; --tc-bg:rgba(139,160,194,.08); --tc-line:rgba(139,160,194,.22); }',
+      '.ov8 .ov8-badge, .ov8 .ov8-pill { border-radius:2px; font-family:var(--v9-mono); font-size:10.5px; letter-spacing:.6px; color:var(--tc); background:var(--tc-bg); border:1px solid var(--tc-line); text-transform:uppercase; }',
+      '.ov8 .ov8-pulse.on { animation:ov9pulse 1.8s ease-in-out infinite; box-shadow:0 0 10px var(--tc); }',
+      '.ov8 .ov8-card { --tc:#22d3ee; border-radius:3px; background:linear-gradient(165deg, rgba(10,20,40,.84), rgba(5,9,20,.78)); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border:1px solid var(--ov8-line); clip-path:polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px); box-shadow:inset 0 0 30px rgba(34,211,238,.045); transition:transform .2s ease, box-shadow .2s ease, border-color .2s ease; }',
+      '.ov8 .ov8-card:hover { transform:translateY(-2px); border-color:rgba(34,211,238,.55); box-shadow:0 0 0 1px rgba(34,211,238,.22), 0 14px 36px rgba(0,0,0,.5), 0 0 28px rgba(34,211,238,.20), inset 0 0 34px rgba(34,211,238,.07); }',
+      '.ov8 .ov8-card:before { content:""; position:absolute; left:0; top:0; right:22px; height:2px; background:linear-gradient(90deg, var(--tc), rgba(178,107,255,.5), transparent); opacity:.85; }',
+      '.ov8 .ov8-card:after { content:""; position:absolute; right:0; top:0; width:16px; height:16px; background:linear-gradient(225deg, var(--tc) 0 48%, transparent 50%); opacity:.75; }',
+      '.ov8 .ov8-card-title { font-family:var(--v9-mono); letter-spacing:.4px; color:#eefaff; text-shadow:0 0 14px rgba(34,211,238,.18); overflow-wrap:anywhere; }',
+      '.ov8 .ov8-card-main { background:transparent; }',
+      '.ov8 .ov8-card-foot { background:rgba(4,9,20,.62); border-top:1px solid var(--ov8-line-2); }',
+      '.ov8 .ov8-card-actions { flex-wrap:wrap; gap:6px; }',
+      '.ov8 .ov8-owner-name, .ov8 .ov8-node-name { font-family:var(--v9-mono); color:#d9f4ff; }',
+      '.ov8 .ov8-owner-hint, .ov8 .ov8-node-hint { color:var(--ov8-muted); }',
+      '.ov8 .ov8-avatar { border-radius:3px; clip-path:polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); font-family:var(--v9-mono); border:1px solid var(--tc-line); color:var(--tc); background:var(--tc-bg); box-shadow:inset 0 0 12px var(--tc-bg); }',
+      '.ov8 .ov8-mchip { border-radius:2px; background:rgba(10,20,40,.55); border:1px solid var(--ov8-line-2); border-left:2px solid var(--tc); }',
+      '.ov8 .ov8-mchip-name { color:#dcf5ff; font-weight:600; }',
+      '.ov8 .ov8-mchip-role, .ov8 .ov8-mchip-taskcap { font-family:var(--v9-mono); color:var(--ov8-muted); }',
+      '.ov8 .ov8-mchip-task, .ov8 .ov8-mchip-prog { color:var(--ov8-text-2); overflow-wrap:anywhere; }',
+      '.ov8 .ov8-mchip-state { color:var(--tc); font-family:var(--v9-mono); }',
+      '.ov8 .ov8-team-cap, .ov8 .ov8-wait-cap { font-family:var(--v9-mono); letter-spacing:.8px; color:var(--ov8-muted); text-transform:uppercase; }',
+      '.ov8 .ov8-team-empty, .ov8 .ov8-lanes-empty { font-family:var(--v9-mono); color:var(--ov8-muted); border:1px dashed var(--ov8-line); background:rgba(10,20,40,.35); border-radius:3px; }',
+      '.ov8 .ov8-sec-title { font-family:var(--v9-mono); letter-spacing:1px; color:#eafcff; }',
+      '.ov8 .ov8-sec-title:before { content:""; width:3px; height:16px; background:var(--v9-cyan); box-shadow:0 0 10px var(--v9-cyan); display:inline-block; margin-right:8px; }',
+      '.ov8 .ov8-sec-count { font-family:var(--v9-mono); font-size:11px; color:var(--v9-cyan); border:1px solid rgba(34,211,238,.28); background:rgba(34,211,238,.07); padding:3px 8px; border-radius:2px; }',
+      '.ov8 .ov8-decide { border-radius:3px; background:linear-gradient(165deg, rgba(34,20,58,.82), rgba(8,10,24,.8)); border:1px solid rgba(178,107,255,.4); clip-path:polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); box-shadow:inset 0 0 26px rgba(178,107,255,.08); }',
+      '.ov8 .ov8-decide-title { font-family:var(--v9-mono); color:#e3c8ff; }',
+      '.ov8 .ov8-decide-meta, .ov8 .ov8-decide-q { color:var(--ov8-text-2); }',
+      '.ov8 .ov8-empty { border-radius:3px; border:1px dashed var(--ov8-line); background:rgba(8,16,31,.5); color:var(--ov8-muted); font-family:var(--v9-mono); letter-spacing:.5px; }',
+      '.ov8 .ov8-finished { border-radius:3px; border:1px solid var(--ov8-line-2); background:rgba(8,16,31,.5); }',
+      '.ov8 .ov8-finished summary { font-family:var(--v9-mono); color:var(--ov8-text-2); letter-spacing:.5px; }',
+      '.ov8 .ov8-goal { border-radius:3px; border:1px solid var(--ov8-line-2); background:rgba(8,16,31,.45); }',
+      '.ov8 .ov8-filter-chip { font-family:var(--v9-mono); color:var(--v9-cyan); }',
+      '.ov8 .ov8-foot { font-family:var(--v9-mono); }',
+      '.ov8 .ov8-room-backdrop { background:rgba(2,4,10,.72); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }',
+      '.ov8 .ov8-room { background:linear-gradient(175deg, rgba(9,18,36,.97), rgba(4,8,18,.98)); border-left:1px solid rgba(34,211,238,.4); box-shadow:-24px 0 60px rgba(0,0,0,.6), -1px 0 30px rgba(34,211,238,.18); color:var(--ov8-text); }',
+      '.ov8 .ov8-room-kicker { font-family:var(--v9-mono); letter-spacing:2px; color:var(--v9-cyan); text-transform:uppercase; }',
+      '.ov8 .ov8-room-title { font-family:var(--v9-mono); color:#f0fcff; text-shadow:0 0 18px rgba(34,211,238,.3); overflow-wrap:anywhere; }',
+      '.ov8 .ov8-room-actions { gap:8px; flex-wrap:wrap; padding-bottom:12px; border-bottom:1px solid var(--ov8-line-2); }',
+      '.ov8 .ov8-node { border-radius:3px; background:rgba(10,20,40,.72); border:1px solid var(--tc-line); clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }',
+      '.ov8 .ov8-edge { background:linear-gradient(90deg, transparent, var(--v9-cyan), transparent); opacity:.55; }',
+      '.ov8 .ov8-lanes { border-left:1px dashed rgba(34,211,238,.28); }',
+      '.ov8 .ov8-lane { border-radius:3px; background:rgba(8,16,32,.6); border:1px solid var(--ov8-line-2); border-left:2px solid var(--tc); }',
+      '.ov8 .ov8-lane-name { font-family:var(--v9-mono); color:#e0f7ff; }',
+      '.ov8 .ov8-lane-role { font-family:var(--v9-mono); color:var(--ov8-muted); }',
+      '.ov8 .ov8-task { border-radius:2px; background:rgba(8,16,32,.55); border:1px solid var(--ov8-line-2); border-left:2px solid var(--tc); }',
+      '.ov8 .ov8-task-title { color:#e6f6ff; }',
+      '.ov8 .ov8-task-prog, .ov8 .ov8-task-meta { color:var(--ov8-text-2); overflow-wrap:anywhere; }',
+      '.ov8 .ov8-stuck { border-radius:3px; border:1px solid var(--tc-line); background:var(--tc-bg); clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }',
+      '.ov8 .ov8-stuck-cap { font-family:var(--v9-mono); letter-spacing:.8px; color:var(--tc); }',
+      '.ov8 .ov8-stuck-text { color:var(--ov8-text); }',
+      '.ov8 .ov8-room-decide { border-radius:3px; border:1px solid rgba(178,107,255,.4); background:rgba(178,107,255,.08); }',
+      '.ov8 .orch-modal-backdrop { background:rgba(2,4,10,.74); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); z-index:70; }',
+      '.ov8 .orch-modal { background:linear-gradient(170deg, rgba(12,24,48,.98), rgba(5,10,22,.99)); color:var(--ov8-text); border:1px solid rgba(34,211,238,.45); border-radius:3px; clip-path:polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px); box-shadow:0 0 0 1px rgba(34,211,238,.14), 0 24px 70px rgba(0,0,0,.7), 0 0 44px rgba(34,211,238,.18); }',
+      '.ov8 .orch-modal-title { font-family:var(--v9-mono); letter-spacing:1px; color:#eafcff; }',
+      '.ov8 .orch-input, .ov8 input.orch-input, .ov8 textarea.orch-input, .ov8 select.orch-input { background:rgba(4,10,22,.85) !important; border:1px solid rgba(34,211,238,.28) !important; color:#e2f6ff !important; border-radius:3px; font-family:var(--v9-mono); font-size:12px; }',
+      '.ov8 .orch-input:focus { border-color:var(--v9-cyan) !important; box-shadow:0 0 0 2px rgba(34,211,238,.22), inset 0 0 12px rgba(34,211,238,.08) !important; }',
+      '.ov8 .orch-field label { font-family:var(--v9-mono); font-size:11px; letter-spacing:.6px; color:#9fdcf0 !important; }',
+      '.ov8 .orch-muted { color:var(--ov8-muted) !important; }',
+      '.ov8 .orch-banner { background:rgba(255,92,122,.10) !important; border:1px solid rgba(255,92,122,.4) !important; color:#ffc2cd !important; border-radius:3px; }',
+      '.ov8 .orch-card { background:rgba(10,20,40,.66); border:1px solid var(--ov8-line-2); border-radius:3px; }',
+      '.ov8 .orch-btn { border-radius:3px; border-color:rgba(34,211,238,.3); background:rgba(10,20,40,.7); color:#d7f6ff; font-family:var(--v9-mono); }',
+      '.ov8 .orch-btn:hover:not(:disabled) { border-color:var(--v9-cyan); background:rgba(34,211,238,.14); }',
+      '.ov8 .orch-btn.primary { background:linear-gradient(120deg, rgba(34,211,238,.9), rgba(64,120,255,.85)); border-color:rgba(120,230,255,.7); color:#02121a; }',
+      '.ov8 .orch-btn.danger { color:#ffc2cd; border-color:rgba(255,92,122,.4); background:rgba(255,92,122,.1); }',
+      '.ov9-viewtabs { display:inline-flex; gap:2px; padding:3px; margin:14px 0 18px; border:1px solid rgba(34,211,238,.24); background:rgba(6,12,24,.7); border-radius:3px; clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); }',
+      '.ov9-tab { display:inline-flex; align-items:center; gap:7px; height:34px; padding:0 18px; border:0; background:transparent; color:var(--ov8-text-2); font-family:var(--v9-mono); font-size:12px; letter-spacing:1px; cursor:pointer; border-radius:2px; transition:background .15s ease, color .15s ease; }',
+      '.ov9-tab:hover { color:#e6fbff; background:rgba(34,211,238,.08); }',
+      '.ov9-tab.active { color:#031018; background:linear-gradient(120deg, var(--v9-cyan), #5b8bff); box-shadow:0 0 18px rgba(34,211,238,.4); font-weight:700; }',
+      '.ov9-tab.active:nth-child(2) { background:linear-gradient(120deg, var(--v9-violet), var(--v9-magenta)); box-shadow:0 0 18px rgba(255,79,216,.4); color:#14061f; }',
+      '.ov9-tab-count { font-variant-numeric:tabular-nums; font-size:10.5px; padding:1px 6px; border:1px solid currentColor; border-radius:2px; opacity:.85; }',
+      '.ov9-lead-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap:16px; }',
+      '.ov9-lead-card { position:relative; display:flex; flex-direction:column; gap:10px; padding:18px 18px 14px; background:linear-gradient(165deg, rgba(11,22,44,.86), rgba(5,9,20,.8)); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); border:1px solid var(--ov8-line); border-top:2px solid var(--tc); clip-path:polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px); box-shadow:inset 0 0 30px rgba(34,211,238,.05); cursor:pointer; transition:transform .2s ease, box-shadow .2s ease, border-color .2s ease; outline:none; }',
+      '.ov9-lead-card:hover, .ov9-lead-card:focus-visible { transform:translateY(-2px); border-color:rgba(34,211,238,.6); box-shadow:0 0 0 1px rgba(34,211,238,.24), 0 16px 40px rgba(0,0,0,.55), 0 0 30px rgba(34,211,238,.22), inset 0 0 34px rgba(34,211,238,.08); }',
+      '.ov9-lead-card:before { content:""; position:absolute; right:0; top:0; width:16px; height:16px; background:linear-gradient(225deg, var(--tc) 0 48%, transparent 50%); opacity:.7; }',
+      '.ov9-lead-top { display:flex; align-items:center; gap:12px; min-width:0; }',
+      '.ov9-lead-id { flex:1 1 auto; min-width:0; }',
+      '.ov9-lead-name { font-family:var(--v9-mono); font-size:16px; font-weight:700; letter-spacing:.4px; color:#f0fcff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-shadow:0 0 14px rgba(34,211,238,.25); }',
+      '.ov9-lead-role { margin-top:2px; font-family:var(--v9-mono); font-size:10.5px; letter-spacing:.5px; color:var(--ov8-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-led-state { flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; padding:3px 9px; border:1px solid var(--tc-line); background:var(--tc-bg); color:var(--tc); border-radius:2px; font-family:var(--v9-mono); font-size:10.5px; letter-spacing:.6px; white-space:nowrap; }',
+      '.ov9-dot { width:6px; height:6px; border-radius:50%; background:var(--tc); box-shadow:0 0 8px var(--tc); }',
+      '.ov9-dot.pulse { animation:ov9pulse 1.6s ease-in-out infinite; }',
+      '.ov9-lead-duty { font-size:12.5px; line-height:1.6; color:var(--ov8-text-2); padding:8px 10px; border-left:2px solid var(--tc); background:rgba(8,16,32,.5); overflow-wrap:anywhere; }',
+      '.ov9-lead-stats { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }',
+      '.ov9-stat { border:1px solid var(--ov8-line-2); background:rgba(6,12,24,.55); padding:8px 8px 6px; border-radius:2px; display:flex; flex-direction:column; gap:2px; min-width:0; }',
+      '.ov9-stat-num { font-family:var(--v9-mono); font-variant-numeric:tabular-nums; font-size:22px; line-height:1.1; font-weight:700; color:#eafcff; text-shadow:0 0 14px rgba(34,211,238,.35); }',
+      '.ov9-stat-cap { font-family:var(--v9-mono); font-size:10px; letter-spacing:.6px; color:#8fdcf0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-stat-sub { font-size:10.5px; color:var(--ov8-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-lead-projs { display:flex; flex-direction:column; gap:5px; }',
+      '.ov9-lead-proj { display:flex; align-items:center; gap:8px; padding:5px 8px; border:1px solid var(--ov8-line-2); background:rgba(6,12,24,.5); border-radius:2px; font-size:12px; min-width:0; }',
+      '.ov9-proj-dot { flex:0 0 auto; width:5px; height:5px; border-radius:50%; background:var(--tc); box-shadow:0 0 6px var(--tc); }',
+      '.ov9-tone-cyan { --tc:#22d3ee; } .ov9-tone-violet { --tc:#b26bff; } .ov9-tone-magenta { --tc:#ff4fd8; } .ov9-tone-green { --tc:#3dfca8; } .ov9-tone-amber { --tc:#ffb547; } .ov9-tone-red { --tc:#ff5c7a; } .ov9-tone-gray { --tc:#8ba0c2; }',
+      '.ov9-proj-name { flex:1 1 auto; min-width:0; color:#dcf3ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-proj-state { font-family:var(--v9-mono); font-size:10.5px; color:var(--tc); flex:0 0 auto; }',
+      '.ov9-proj-team { font-family:var(--v9-mono); font-size:10.5px; color:var(--ov8-muted); flex:0 0 auto; }',
+      '.ov9-lead-empty, .ov9-expert-empty { font-family:var(--v9-mono); font-size:11.5px; color:var(--ov8-muted); padding:8px 10px; border:1px dashed var(--ov8-line-2); border-radius:2px; }',
+      '.ov9-lead-foot { display:flex; flex-wrap:wrap; gap:6px; margin-top:auto; padding-top:4px; }',
+      '.ov9-lead-foot .ov8-btn { height:30px; padding:0 10px; }',
+      '.ov9-detail { display:flex; flex-direction:column; gap:16px; }',
+      '.ov9-detail-head { position:relative; padding:18px 20px; background:linear-gradient(150deg, rgba(12,24,48,.88), rgba(5,9,20,.82)); border:1px solid rgba(34,211,238,.3); border-top:2px solid var(--v9-cyan); clip-path:polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px); box-shadow:inset 0 0 34px rgba(34,211,238,.06); }',
+      '.ov9-detail-top { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }',
+      '.ov9-detail-name { font-family:var(--v9-mono); font-size:22px; font-weight:700; color:#f2fcff; letter-spacing:.5px; text-shadow:0 0 18px rgba(34,211,238,.3); overflow-wrap:anywhere; min-width:0; }',
+      '.ov9-kicker { font-family:var(--v9-mono); font-size:10.5px; letter-spacing:2.4px; color:var(--v9-cyan); text-transform:uppercase; }',
+      '.ov9-detail-duty { margin-top:10px; padding:10px 12px; border-left:2px solid var(--v9-violet); background:rgba(8,16,32,.55); font-size:12.5px; line-height:1.65; color:var(--ov8-text-2); white-space:pre-wrap; overflow-wrap:anywhere; }',
+      '.ov9-detail-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }',
+      '.ov9-kpis { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:10px; }',
+      '.ov9-kpi { border:1px solid var(--ov8-line-2); background:linear-gradient(160deg, rgba(10,20,40,.7), rgba(5,10,22,.6)); padding:10px 12px; border-radius:3px; min-width:0; }',
+      '.ov9-kpi-num { font-family:var(--v9-mono); font-variant-numeric:tabular-nums; font-size:22px; font-weight:700; color:#eafcff; line-height:1.15; text-shadow:0 0 12px rgba(34,211,238,.3); }',
+      '.ov9-kpi-cap { font-family:var(--v9-mono); font-size:10.5px; letter-spacing:.6px; color:#8fdcf0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-subhead { display:flex; align-items:baseline; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:4px 0 0; }',
+      '.ov9-subtitle { font-family:var(--v9-mono); font-size:14px; letter-spacing:1.2px; color:#eafcff; margin:0; display:flex; align-items:center; gap:8px; }',
+      '.ov9-subtitle:before { content:""; width:3px; height:14px; background:var(--v9-violet); box-shadow:0 0 10px var(--v9-violet); display:inline-block; }',
+      '.ov9-subhint { font-family:var(--v9-mono); font-size:10.5px; color:var(--ov8-muted); letter-spacing:.6px; }',
+      '.ov9-expert-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:14px; }',
+      '.ov9-expert { position:relative; display:flex; flex-direction:column; gap:8px; padding:16px; background:linear-gradient(165deg, rgba(10,20,40,.84), rgba(5,9,20,.78)); border:1px solid var(--ov8-line); border-left:2px solid var(--tc); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); clip-path:polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); box-shadow:inset 0 0 28px rgba(34,211,238,.04); transition:transform .2s ease, box-shadow .2s ease; }',
+      '.ov9-expert:hover { transform:translateY(-2px); box-shadow:0 0 22px rgba(34,211,238,.18), inset 0 0 30px rgba(34,211,238,.06); }',
+      '.ov9-expert-top { display:flex; align-items:center; gap:10px; min-width:0; }',
+      '.ov9-expert-id { flex:1 1 auto; min-width:0; }',
+      '.ov9-expert-name { font-family:var(--v9-mono); font-size:14.5px; font-weight:700; color:#eefcff; letter-spacing:.4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-expert-role { font-family:var(--v9-mono); font-size:10.5px; color:var(--ov8-muted); letter-spacing:.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-expert-duty { font-size:12px; line-height:1.6; color:var(--ov8-text-2); padding:7px 10px; background:rgba(8,16,32,.5); border:1px solid var(--ov8-line-2); border-radius:2px; overflow-wrap:anywhere; }',
+      '.ov9-expert-meta { display:flex; flex-wrap:wrap; gap:6px; font-family:var(--v9-mono); font-size:10.5px; color:var(--ov8-muted); letter-spacing:.4px; }',
+      '.ov9-linkbtn { border:0; background:transparent; color:var(--v9-cyan); font-family:var(--v9-mono); font-size:10.5px; letter-spacing:.4px; cursor:pointer; padding:0 0 0 6px; text-decoration:underline; text-underline-offset:2px; }',
+      '.ov9-linkbtn:hover { color:#9ff0ff; text-shadow:0 0 10px rgba(34,211,238,.5); }',
+      '.ov9-threads { display:flex; flex-direction:column; gap:6px; }',
+      '.ov9-thread { border:1px solid var(--ov8-line-2); border-left:2px solid var(--tc); background:rgba(6,12,24,.55); padding:8px 10px; border-radius:2px; display:flex; flex-direction:column; gap:3px; min-width:0; }',
+      '.ov9-thread-top { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }',
+      '.ov9-thread-proj { font-family:var(--v9-mono); font-size:11.5px; color:#dcf3ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }',
+      '.ov9-thread-state { font-family:var(--v9-mono); font-size:10px; color:var(--tc); flex:0 0 auto; letter-spacing:.4px; }',
+      '.ov9-thread-task { font-size:12px; color:var(--ov8-text-2); overflow-wrap:anywhere; }',
+      '.ov9-thread-prog { font-size:11.5px; color:var(--ov8-muted); overflow-wrap:anywhere; }',
+      '.ov9-thread-time { font-family:var(--v9-mono); font-size:10px; color:var(--ov8-muted); display:flex; align-items:center; gap:4px; }',
+      '.ov9-notice { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0 0 14px; padding:10px 14px; border:1px solid rgba(61,252,168,.36); background:rgba(61,252,168,.08); color:#b9ffe0; border-radius:3px; font-family:var(--v9-mono); font-size:11.5px; letter-spacing:.4px; clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); overflow-wrap:anywhere; }',
+      '.ov9-reason { font-family:var(--v9-mono); font-size:10.5px; color:#ffb547; letter-spacing:.3px; padding:2px 6px; border:1px dashed rgba(255,181,71,.4); border-radius:2px; }',
+      '.ov9-confirm-box { padding:10px 12px; border:1px solid rgba(255,92,122,.42); background:rgba(255,92,122,.08); color:#ffd0d8; border-radius:3px; font-size:12px; line-height:1.65; overflow-wrap:anywhere; }',
+      '.ov9-option-row { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:8px; }',
+      '.ov9-option { display:flex; flex-direction:column; gap:3px; text-align:left; padding:9px 10px; border:1px solid var(--ov8-line-2); background:rgba(6,12,24,.6); color:var(--ov8-text); border-radius:3px; cursor:pointer; font-family:var(--v9-mono); font-size:11.5px; transition:border-color .15s ease, box-shadow .15s ease; }',
+      '.ov9-option:hover { border-color:rgba(34,211,238,.5); box-shadow:0 0 14px rgba(34,211,238,.16); }',
+      '.ov9-option.active { border-color:var(--v9-cyan); background:rgba(34,211,238,.10); box-shadow:0 0 16px rgba(34,211,238,.24); color:#eafcff; }',
+      '.ov9-option small { color:var(--ov8-muted); font-size:10px; letter-spacing:.3px; }',
+      '@keyframes ov9pulse { 0%, 100% { opacity:1; } 50% { opacity:.42; } }',
+      '@keyframes ov9scan { 0% { transform:translateY(-100%); } 100% { transform:translateY(100%); } }',
+      '@media (max-width: 1180px) { .ov9-lead-grid { grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); } .ov9-kpis { grid-template-columns:repeat(3, minmax(0,1fr)); } }',
+      '@media (max-width: 860px) { .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:1fr; } }',
+      '.ov9-lead-id { min-width:0; flex:1 1 auto; } .ov9-lead-card, .ov9-expert { min-width:0; max-width:100%; } .ov9-lead-top { flex-wrap:wrap; row-gap:6px; }',
+      '.ov8 .ov8-room .ov8-pill { white-space:normal; max-width:100%; height:auto; overflow-wrap:anywhere; text-align:left; } .ov8 .ov8-room .ov8-row { flex-wrap:wrap; min-width:0; } .ov8 .ov8-room-inner { max-width:100%; min-width:0; }',
+      '@media (max-width: 860px) { .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:minmax(0,1fr); } }',
+      '@media (max-width: 640px) { .ov8 .ov8-wrap { padding:16px 12px 48px; } .ov8 .ov8-title { font-size:22px; } .ov8 .ov8-title:after { display:block; font-size:10px; letter-spacing:2px; margin-top:4px; } .ov8 .ov8-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov9-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:1fr; } .ov9-tab { padding:0 12px; height:32px; font-size:11px; } .ov9-lead-card, .ov9-expert, .ov9-detail-head { padding:14px; } .ov9-detail-name { font-size:18px; } .ov9-lead-name { font-size:14px; } .ov9-option-row { grid-template-columns:1fr; } .ov8 .ov8-card-actions { width:100%; } .ov8 .ov8-card-actions .ov8-btn { flex:1 1 auto; } }',
+      '@media (prefers-reduced-motion: reduce) { .ov9-dot.pulse, .ov8 .ov8-pulse.on { animation:none !important; } .ov9-lead-card:hover, .ov9-expert:hover, .ov8 .ov8-card:hover, .ov8 .ov8-kpi:hover, .ov8 .ov8-btn:hover:not(:disabled) { transform:none !important; } }',
+    ].join('\n')
+
     function V8Badge(props) {
       const m = v8StateMeta(props.state)
       const breathe = props.state === 'active' || props.state === 'awaiting_user'
@@ -972,10 +1156,13 @@ window.__ModuleLoader__.load({
         more > 0 ? h('button', { type: 'button', className: 'ov8-more', 'data-orch': 'team-more', onClick: () => setExpanded(!expanded) }, expanded ? '收起成员' : ('＋' + more + ' 展开全部 ' + team.length + ' 名成员')) : null)
     }
     function V8Card(props) {
-      const { p, sig, busy, onOpen, onCoordinator, onEdit } = props
+      const { p, sig, busy, onOpen, onCoordinator, onEdit, onAppend, onComplete, onTerminate } = props
       const meta = v8StateMeta(sig.state)
       const owner = sig.owner
-      const ownerLabel = owner ? ('〔' + (owner.roleLabel || '负责人') + '〕' + (owner.name || '')) : '未指定负责会话'
+      const ownerLabel = owner ? ('〔' + (owner.roleLabel || '负责人') + '〕' + owner.name) : '未指定负责会话'
+      const finished = ['done', 'cancelled'].includes(p.status)
+      const openCount = Number(p.openTaskCount !== undefined ? p.openTaskCount : (sig.openTaskCount || 0))
+      const completeReason = finished ? '' : (openCount > 0 ? ('项目还有 ' + openCount + ' 个未结束任务，请先完成或取消这些任务') : '所有任务已结束，可标记项目完成')
       const pills = v8WaitingPills(sig)
       const clickCard = onOpen
       return h('article', { key: p.id, className: 'ov8-card ov8-tone-' + meta.tone, 'data-orch-card': p.id, 'data-orch-state': sig.state },
@@ -997,7 +1184,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ov8-card-actions' },
             h('button', { type: 'button', className: 'ov8-btn ghost small', disabled: busy, onClick: onOpen }, '查看分工'),
             h('button', { type: 'button', className: 'ov8-btn primary small', disabled: busy || !owner || !owner.sessionId, 'data-orch': 'open-coordinator', onClick: onCoordinator }, '打开负责会话'),
-            h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'edit-project', onClick: onEdit }, '修改项目'))))
+            h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'edit-project', onClick: onEdit }, '修改项目'),
+            finished ? null : h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'append-project', onClick: onAppend }, '追加内容'),
+            finished ? null : h('button', { type: 'button', className: 'ov8-btn primary small', disabled: busy || openCount > 0, 'data-orch': 'complete-project', 'data-orch-complete-reason': openCount > 0 ? completeReason : '', title: completeReason, onClick: onComplete }, '完成'),
+            finished ? null : h('button', { type: 'button', className: 'ov8-btn danger small', disabled: busy, 'data-orch': 'terminate-project', onClick: onTerminate }, '终止'),
+            finished ? h('span', { className: 'ov8-updated', 'data-orch': 'projects-readonly' }, '已结束 · 只读') : null)),
+        (!finished && openCount > 0) ? h('div', { className: 'ov8-pause-reason', 'data-orch': 'complete-reason' }, completeReason) : null)
     }
     function v8StuckTone(stuck, state) {
       const k = stuck && stuck.kind
@@ -1027,7 +1219,7 @@ window.__ModuleLoader__.load({
           t.retries ? h('span', null, '· 重试 ' + t.retries) : null))
     }
     function ProjectRoom(props) {
-      const { projectId, st, questions, proposals, onClose, onCoordinator, onEdit, onPause, act, run, busy, roleLabel, initialDetail } = props
+      const { projectId, st, questions, proposals, onClose, onCoordinator, onEdit, onPause, onAppend, onComplete, onTerminate, act, run, busy, roleLabel, initialDetail } = props
       const [detail, setDetail] = useState(initialDetail || null)
       const [error, setError] = useState('')
       const [doneOpen, setDoneOpen] = useState({})
@@ -1041,6 +1233,9 @@ window.__ModuleLoader__.load({
       const lanes = v8Lanes(sig.team, tasks)
       if (!sig.latestDone) { const doneT = tasks.filter((t) => t && t.status === 'completed').sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || ''))); if (doneT.length) sig.latestDone = { taskId: doneT[0].id, title: v8Clip(doneT[0].title, 80), assigneeName: doneT[0].assigneeName || '', completedAt: doneT[0].completedAt || doneT[0].updatedAt || null } }
       const pa = v8PauseAction(p)
+      const finished = ['done', 'cancelled'].includes(p.status)
+      const openCount = tasks.length ? tasks.filter((t) => t && !['completed', 'cancelled'].includes(t.status)).length : Number(p.openTaskCount || sig.openTaskCount || 0)
+      const completeReason = finished ? '' : (openCount > 0 ? ('还有 ' + openCount + ' 个未结束任务，暂时不能标记完成') : '所有任务已结束，可标记项目完成')
       const qs = (questions || []).filter((q) => q && q.projectId === projectId)
       const ps = (proposals || []).filter((r) => r && r.projectId === projectId)
       const stuckTone = v8StuckTone(sig.stuck, sig.state)
@@ -1055,7 +1250,11 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'ov8-btn primary', disabled: busy || !sig.owner || !sig.owner.sessionId, 'data-orch': 'room-coordinator', onClick: onCoordinator }, '打开负责人会话'),
         h('button', { type: 'button', className: 'ov8-btn', disabled: busy, 'data-orch': 'room-edit', onClick: onEdit }, '修改项目'),
         h('button', { type: 'button', className: 'ov8-btn', disabled: busy || pa.disabled, 'data-orch': 'pause-toggle', 'data-orch-pause-reason': pa.disabled ? pa.reason : '', title: pa.disabled ? pa.reason : (pa.action === 'resume' ? '恢复项目推进' : '暂停项目推进'), onClick: () => onPause(p) }, v8Icon(pa.action === 'resume' ? 'play' : 'pause', 13), h('span', null, pa.label)),
-        pa.disabled ? h('span', { className: 'ov8-pause-reason', 'data-orch': 'pause-reason' }, pa.reason) : null)
+        pa.disabled ? h('span', { className: 'ov8-pause-reason', 'data-orch': 'pause-reason' }, pa.reason) : null,
+        finished ? null : h('button', { type: 'button', className: 'ov8-btn', disabled: busy, 'data-orch': 'room-append', onClick: () => onAppend(p) }, '追加内容'),
+        finished ? null : h('button', { type: 'button', className: 'ov8-btn primary', disabled: busy || openCount > 0, 'data-orch': 'room-complete', 'data-orch-complete-reason': openCount > 0 ? completeReason : '', title: completeReason, onClick: () => onComplete(p) }, '完成'),
+        finished ? null : h('button', { type: 'button', className: 'ov8-btn danger', disabled: busy, 'data-orch': 'room-terminate', onClick: () => onTerminate(p) }, '终止'),
+        finished ? h('span', { className: 'ov9-reason', 'data-orch': 'room-readonly' }, '已结束 · 只读') : (openCount > 0 ? h('span', { className: 'ov8-pause-reason', 'data-orch': 'complete-reason' }, completeReason) : null))
       const stuck = h('div', { className: 'ov8-stuck ov8-tone-' + stuckTone, 'data-orch': 'stuck' },
         v8Icon('flag', 15),
         h('div', null, h('div', { className: 'ov8-stuck-cap' }, '当前卡在哪'), h('div', { className: 'ov8-stuck-text' }, sig.stuck ? sig.stuck.text : '暂无在途任务，待负责人推进')))
@@ -1079,7 +1278,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ov8-node ov8-node-lead' + (sig.owner && sig.owner.lost ? ' ov8-tone-red' : '') },
           v8Avatar(sig.owner && sig.owner.name, '负', 'violet', 34),
           h('div', { className: 'ov8-node-body' },
-            h('div', { className: 'ov8-node-name' }, sig.owner ? ('〔' + (sig.owner.roleLabel || '总控') + '〕' + (sig.owner.name || '')) : '未指定负责会话'),
+            h('div', { className: 'ov8-node-name' }, sig.owner ? ('〔' + (sig.owner.roleLabel || '总控') + '〕' + sig.owner.name) : '未指定负责会话'),
             h('div', { className: 'ov8-node-hint' }, V8_ROLE_HINT),
             sig.owner && sig.owner.lost ? h('span', { className: 'ov8-flag ov8-tone-red' }, v8Icon('alert', 12), '会话失联') : null)),
         h('div', { className: 'ov8-edge' }),
@@ -1148,11 +1347,172 @@ window.__ModuleLoader__.load({
     }
     const V8_FILTER_LABEL = { all: '全部', decide: '等你决定', running: '成员执行中', owner: '待负责人处理', queue: '排队与前置等待', error: '异常卡点' }
     const V8_STATE_ORDER = { awaiting_user: 0, error: 1, paused: 2, active: 3, lead_idle: 4 }
+    // ===================== v0.9 负责人 → 专家团队 → 项目 =====================
+    const V9_LEAD_TONE = { awaiting_user: 'violet', error: 'red', working: 'cyan', idle: 'gray' }
+    function v9Leads(st) { return (st && Array.isArray(st.leads)) ? st.leads : [] }
+    function v9Clip(v, n) { const s = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s }
+    function v9CleanName(roleLabel, rawName) {
+      let name = String(rawName || '').replace(/^〔[^〕]*〕\s*/u, '').trim()
+      const rl = String(roleLabel || '总控').trim()
+      for (let i = 0; i < 4; i++) {
+        const before = name
+        name = name.replace(/^(总控|负责人|coordinator)[\s:：·\-—]+/iu, '').trim()
+        if (rl && name.startsWith(rl)) name = name.slice(rl.length).replace(/^[\s:：·\-—]+/u, '').trim()
+        if (name === before) break
+      }
+      return name || String(rawName || '').trim() || '负责人'
+    }
+    function v9LeadStateLabel(lead) { return (lead && lead.stateLabel) || ({ awaiting_user: '等你决定', working: '处理中', error: '异常', idle: '空闲' })[lead && lead.state] || '空闲' }
+    function v9ToneForState(state) {
+      if (state === 'awaiting_user' || state === 'submitted') return 'violet'
+      if (state === 'working' || state === 'running' || state === 'active') return 'cyan'
+      if (state === 'error' || state === 'lost' || state === 'failed' || state === 'interrupted') return 'red'
+      if (state === 'queued' || state === 'waiting' || state === 'blocked' || state === 'needs_report') return 'amber'
+      if (state === 'done' || state === 'completed') return 'green'
+      return 'gray'
+    }
+    function V9LeadState(props) {
+      const lead = props.lead || {}
+      const tone = V9_LEAD_TONE[lead.state] || 'gray'
+      const pulse = lead.state === 'awaiting_user' || lead.state === 'working' || lead.state === 'error'
+      return h('span', { className: 'ov9-led-state ov8-tone-' + tone, 'data-orch': props.orch || 'lead-state', 'data-orch-lead-state': lead.state || '' },
+        h('span', { className: 'ov9-dot' + (pulse ? ' pulse' : '') }), h('span', null, v9LeadStateLabel(lead)))
+    }
+    function V9LeadCard(props) {
+      const { lead, busy, onDetail, onNew, onCoordinator } = props
+      if (!lead) return null
+      const counts = lead.counts || {}
+      const projects = Array.isArray(lead.projects) ? lead.projects : []
+      const ordered = projects.slice().sort((a, b) => {
+        const fa = (a.state === 'done' || a.state === 'cancelled') ? 1 : 0; const fb = (b.state === 'done' || b.state === 'cancelled') ? 1 : 0
+        return fa - fb || String(b.lastActivityAt || b.updatedAt || '').localeCompare(String(a.lastActivityAt || a.updatedAt || ''))
+      })
+      const stop = (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation() }
+      return h('article', { className: 'ov9-lead-card ov8-tone-' + (V9_LEAD_TONE[lead.state] || 'gray'), 'data-orch': 'lead-card', 'data-orch-lead': lead.id, 'data-orch-lead-state': lead.state || '',
+        tabIndex: 0, role: 'button', 'aria-label': '负责人 ' + (lead.name || '') + ' · 查看详情',
+        onClick: (e) => { if (e && e.target && e.target.closest && e.target.closest('button')) return; onDetail() },
+        onKeyDown: (e) => { if (e && (e.key === 'Enter' || e.key === ' ')) { if (typeof e.preventDefault === 'function') e.preventDefault(); onDetail() } } },
+        h('div', { className: 'ov9-lead-top' },
+          v8Avatar(lead.name, lead.roleLabel, 'violet', 40),
+          h('div', { className: 'ov9-lead-id' },
+            h('div', { className: 'ov9-lead-name', title: lead.rawName || lead.name || '' }, lead.name || '负责人'),
+            h('div', { className: 'ov9-lead-role' }, '〔' + (lead.roleLabel || '负责人') + '〕' + (lead.workspaceName ? ' · ' + lead.workspaceName : '') + ' · LEAD NODE')),
+          V9LeadState({ lead })),
+        h('div', { className: 'ov9-lead-duty', title: lead.dutyFull || lead.duty || '' }, v9Clip(lead.duty || '尚未填写职责方向', 110)),
+        h('div', { className: 'ov9-lead-stats' },
+          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.activeProjects || 0)), h('span', { className: 'ov9-stat-cap' }, '进行中项目'), h('span', { className: 'ov9-stat-sub' }, '名下共 ' + String(counts.projects || 0))),
+          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.experts || 0)), h('span', { className: 'ov9-stat-cap' }, '下属专家'), h('span', { className: 'ov9-stat-sub' }, '执行中 ' + String(counts.workingExperts || 0))),
+          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.awaitingUser || 0)), h('span', { className: 'ov9-stat-cap' }, '等你决定'), h('span', { className: 'ov9-stat-sub' }, '待验收 ' + String(counts.review || 0)))),
+        ordered.length ? h('div', { className: 'ov9-lead-projs' }, ordered.slice(0, 3).map((lp) => {
+          const tone = v9ToneForState(lp.state)
+          return h('div', { key: lp.id, className: 'ov9-lead-proj ov9-tone-' + tone, 'data-orch': 'lead-project', 'data-orch-project-id': lp.id, 'data-orch-state': lp.state || '' },
+            h('span', { className: 'ov9-proj-dot' }),
+            h('span', { className: 'ov9-proj-name' }, v9Clip(lp.title || '未命名项目', 22)),
+            h('span', { className: 'ov9-proj-state' }, lp.stateLabel || lp.status || ''),
+            h('span', { className: 'ov9-proj-team' }, String(lp.teamSize || 0) + ' 人'))
+        })) : h('div', { className: 'ov9-lead-empty' }, '名下暂无项目 · 可点击「新建项目」交给该负责人'),
+        lead.summary ? h('div', { className: 'ov9-lead-summary' }, v8Icon('pulse', 11), h('span', null, v9Clip(lead.summary, 120))) : null,
+        h('div', { className: 'ov9-lead-foot' },
+          h('button', { type: 'button', className: 'ov8-btn primary small', disabled: busy, 'data-orch': 'lead-detail', onClick: (e) => { stop(e); onDetail() } }, '查看详情'),
+          h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'lead-new-project', onClick: (e) => { stop(e); onNew() } }, '＋ 新建项目'),
+          h('button', { type: 'button', className: 'ov8-btn small', disabled: busy || !lead.id, 'data-orch': 'lead-open-session', onClick: (e) => { stop(e); onCoordinator(lead.id) } }, '打开负责人会话')))
+    }
+    function V9ExpertCard(props) {
+      const { ex, busy, onOpenProject } = props
+      const [openDuty, setOpenDuty] = useState(false)
+      if (!ex) return null
+      const tone = v9ToneForState(ex.state)
+      const duty = String(ex.dutyFull || ex.duty || '')
+      const threads = Array.isArray(ex.threads) ? ex.threads : []
+      const counts = ex.counts || {}
+      return h('article', { className: 'ov9-expert ov9-tone-' + tone, 'data-orch': 'expert-card', 'data-orch-expert': ex.key || ex.name || '', 'data-orch-expert-state': ex.state || '', 'data-orch-lead': ex.leadId || '' },
+        h('div', { className: 'ov9-expert-top' },
+          v8Avatar(ex.name, '专', 'cyan', 34),
+          h('div', { className: 'ov9-expert-id' },
+            h('div', { className: 'ov9-expert-name', title: ex.name || '' }, ex.name || '专家'),
+            h('div', { className: 'ov9-expert-role' }, (ex.label || ex.roleRef || '专家') + ' · SPECIALIST')),
+          h('span', { className: 'ov9-led-state ov8-tone-' + tone, 'data-orch': 'expert-state', 'data-orch-expert-state': ex.state || '' }, h('span', { className: 'ov9-dot' + (ex.state === 'running' || ex.state === 'working' ? ' pulse' : '') }), h('span', null, ex.stateLabel || ex.state || '待命'))),
+        duty ? h('div', { className: 'ov9-expert-duty' }, openDuty ? duty : v9Clip(duty, 84),
+          duty.length > 84 ? h('button', { type: 'button', className: 'ov9-linkbtn', 'data-orch': 'expert-duty-more', 'aria-expanded': openDuty ? 'true' : 'false', onClick: () => setOpenDuty(!openDuty) }, openDuty ? '收起职责' : '查看完整职责') : null) : null,
+        h('div', { className: 'ov9-expert-meta' },
+          h('span', null, '项目线程 ' + String(counts.projects || threads.length || 0)),
+          h('span', null, '·'),
+          h('span', null, '任务 ' + String(counts.done || 0) + ' 完成 / 共 ' + String(counts.tasks || 0)),
+          ex.lastActivityAt ? h('span', null, '· 最近活动 ' + fmt(ex.lastActivityAt)) : null),
+        threads.length ? h('div', { className: 'ov9-threads' }, threads.map((th) => {
+          const tTone = v9ToneForState(th.state === 'completed' ? 'done' : (th.projectStatus === 'done' ? 'done' : (th.projectStatus === 'cancelled' ? 'idle' : th.state)))
+          return h('div', { key: (th.projectId || '') + ':' + (th.sessionId || ''), className: 'ov9-thread ov9-tone-' + tTone, 'data-orch': 'expert-thread', 'data-orch-project': th.projectId || '', 'data-orch-thread-state': th.state || '' },
+            h('div', { className: 'ov9-thread-top' },
+              h('span', { className: 'ov9-thread-proj' }, v9Clip(th.projectTitle || th.projectId || '项目', 24)),
+              h('span', { className: 'ov9-thread-state' }, th.stateLabel || th.state || '')),
+            h('div', { className: 'ov9-thread-task' }, v9Clip(th.taskTitle || th.lastTaskTitle || '暂无活跃任务 · 待命中', 64)),
+            th.progress ? h('div', { className: 'ov9-thread-prog' }, v9Clip(th.progress, 88)) : null,
+            h('div', { className: 'ov9-thread-time' }, v8Icon('clock', 10), h('span', null, fmt(th.lastActivityAt || th.updatedAt)),
+              th.projectId && typeof onOpenProject === 'function' ? h('button', { type: 'button', className: 'ov9-linkbtn', disabled: busy, 'data-orch': 'expert-open-project', onClick: () => onOpenProject(th.projectId) }, '作战室 →') : null))
+        })) : h('div', { className: 'ov9-expert-empty' }, '暂无项目线程 · 等待负责人派活'))
+    }
+    function V9LeadDetail(props) {
+      const { lead, st, busy, onBack, onOpen, onCoordinator, onNewProject, onEdit, onAppend, onComplete, onTerminate } = props
+      if (!lead) return null
+      const counts = lead.counts || {}
+      const experts = Array.isArray(lead.experts) ? lead.experts : []
+      const projects = Object.values((st && st.projects) || {}).filter((p) => p && p.ownerSessionId === lead.id)
+      const sortP = (a, b) => {
+        const fa = ['done', 'cancelled'].includes(a.status) ? 1 : 0; const fb = ['done', 'cancelled'].includes(b.status) ? 1 : 0
+        return fa - fb || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      }
+      projects.sort(sortP)
+      const active = projects.filter((p) => !['done', 'cancelled'].includes(p.status))
+      const done = projects.filter((p) => ['done', 'cancelled'].includes(p.status))
+      const cardOf = (p) => {
+        const sig = v8Signal(p, st)
+        return h(V8Card, { key: p.id, p, sig, busy, onOpen: () => onOpen(p.id), onCoordinator: () => onCoordinator(p.ownerSessionId || (sig.owner && sig.owner.sessionId)), onEdit: () => onEdit(p), onAppend: () => onAppend(p), onComplete: () => onComplete(p), onTerminate: () => onTerminate(p) })
+      }
+      return h('section', { className: 'ov9-detail', 'data-orch': 'lead-detail', 'data-orch-lead': lead.id },
+        h('div', { className: 'ov9-detail-head' },
+          h('div', { className: 'ov9-kicker' }, 'LEAD NODE // 负责人节点'),
+          h('div', { className: 'ov9-detail-top' },
+            h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'lead-back', onClick: onBack }, '← 返回负责人列表'),
+            v8Avatar(lead.name, lead.roleLabel, 'violet', 44),
+            h('div', { style: { minWidth: 0, flex: '1 1 220px' } },
+              h('div', { className: 'ov9-detail-name' }, lead.name || '负责人'),
+              h('div', { className: 'ov9-lead-role' }, '〔' + (lead.roleLabel || '负责人') + '〕' + (lead.workspaceName ? ' · ' + lead.workspaceName : '') + (lead.rawName ? ' · 源会话名：' + lead.rawName : ''))),
+            V9LeadState({ lead }),
+            lead.lost ? h('span', { className: 'ov8-flag ov8-tone-red' }, v8Icon('alert', 12), '会话失联' + (lead.lostReason ? '：' + v9Clip(lead.lostReason, 60) : '')) : null),
+          h('div', { className: 'ov9-detail-duty' }, lead.dutyFull || lead.duty || '尚未填写职责方向'),
+          h('div', { className: 'ov9-detail-actions' },
+            h('button', { type: 'button', className: 'ov8-btn primary', disabled: busy || !lead.id, 'data-orch': 'detail-open-session', onClick: () => onCoordinator(lead.id) }, '打开负责人会话'),
+            h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy, 'data-orch': 'detail-new-project', onClick: () => onNewProject(lead.id) }, '＋ 新建项目（归此负责人）')),
+          h('div', { className: 'ov9-kpis', style: { marginTop: 14 } },
+            h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.activeProjects || 0)), h('div', { className: 'ov9-kpi-cap' }, '进行中项目')),
+            h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.projects || 0)), h('div', { className: 'ov9-kpi-cap' }, '名下项目')),
+            h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.experts || 0)), h('div', { className: 'ov9-kpi-cap' }, '固定专家')),
+            h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.awaitingUser || 0)), h('div', { className: 'ov9-kpi-cap' }, '等你决定')),
+            h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.review || 0)), h('div', { className: 'ov9-kpi-cap' }, '待验收'))),
+          lead.summary ? h('div', { className: 'ov9-lead-summary', style: { marginTop: 10 } }, v8Icon('pulse', 12), h('span', null, lead.summary)) : null),
+        h('div', null,
+          h('div', { className: 'ov9-subhead' },
+            h('h3', { className: 'ov9-subtitle' }, '下属专家 · 固定身份'),
+            h('span', { className: 'ov9-subhint' }, 'SPECIALISTS ' + experts.length + ' · 同一专家跨项目复用同一身份，项目内保持独立会话线程')),
+          h('div', { className: 'ov9-expert-grid', 'data-orch': 'lead-experts', style: { marginTop: 10 } },
+            experts.length ? experts.map((ex) => h(V9ExpertCard, { key: ex.key || ex.name, ex, busy, onOpenProject: (pid) => onOpen(pid) }))
+              : h('div', { className: 'ov9-lead-empty', 'data-orch': 'experts-empty' }, '名下暂无固定专家 · 负责人派活后会在这里固定下来'))),
+        h('div', null,
+          h('div', { className: 'ov9-subhead' },
+            h('h3', { className: 'ov9-subtitle' }, '负责项目 · 作战节点'),
+            h('span', { className: 'ov9-subhint' }, 'PROJECTS ' + projects.length + ' · 进行中 ' + active.length)),
+          h('div', { className: 'ov8-grid', 'data-orch': 'lead-projects', style: { marginTop: 10 } },
+            active.length ? active.map(cardOf) : h('div', { className: 'ov8-empty', 'data-orch': 'lead-projects-empty' }, v8Icon('spark', 20), h('span', null, '该负责人名下暂无进行中的项目。'))),
+          done.length ? h('details', { className: 'ov8-finished' },
+            h('summary', null, '已完成 / 已取消（' + done.length + '）'),
+            h('div', { className: 'ov8-grid', style: { marginTop: 10, marginBottom: 12 } }, done.map(cardOf))) : null))
+    }
+
     function Workbench(props) {
       const [snap, setSnap] = useState(snapshot)
       const [busy, setBusy] = useState(false)
       const [admin, setAdmin] = useState(false)
-      const [modal, setModal] = useState(null) // 'new' | { edit: projectId }
+      const [modal, setModal] = useState(null) // 'new' | { edit: projectId } | { append: projectId } | { complete: projectId } | { terminate: projectId }
       const [form, setForm] = useState(null)
       const [detail, setDetail] = useState(null)
       const [formError, setFormError] = useState('')
@@ -1161,6 +1521,9 @@ window.__ModuleLoader__.load({
       const [memVal, setMemVal] = useState('')
       const [filter, setFilter] = useState('all')
       const [roomId, setRoomId] = useState(null)
+      const [view, setView] = useState(null) // null=自动（有负责人时默认负责人视图）
+      const [leadId, setLeadId] = useState(null)
+      const [notice, setNotice] = useState(null)
       useEffect(() => subscribe(setSnap), [])
       const closeModal = () => { if (!submitting) { setModal(null); setForm(null); setDetail(null); setFormError(''); setMemKey(''); setMemVal('') } }
       useEffect(() => {
@@ -1169,7 +1532,7 @@ window.__ModuleLoader__.load({
         try { window.addEventListener('keydown', onKey) } catch { /* 无事件环境 */ }
         const t = setTimeout(() => { try { const el = document.querySelector && document.querySelector('[data-orch-first-field]'); if (el && typeof el.focus === 'function') el.focus() } catch { /* 忽略 */ } }, 0)
         return () => { try { window.removeEventListener('keydown', onKey) } catch { /* 忽略 */ } clearTimeout(t) }
-      }, [modal])
+      }, [modal, submitting])
       useEffect(() => {
         if (!roomId) return undefined
         const onKey = (e) => { if (e && e.key === 'Escape' && !modal) setRoomId(null) }
@@ -1179,19 +1542,24 @@ window.__ModuleLoader__.load({
       if (admin) return h('div', { className: 'orch-overlay', 'data-orch': 'admin' }, h(Page, { onBack: () => setAdmin(false) }))
       const st = snap.state
       const run = async (fn) => { if (busy) return; setBusy(true); publish({ error: '' }); try { await fn() } catch (e) { publish({ error: e && e.message || String(e) }) } finally { setBusy(false) } }
+      const flash = (msg, sessionId) => { setNotice({ text: msg || '', sessionId: sessionId || null }); try { setTimeout(() => setNotice(null), 15000) } catch { /* 忽略 */ } }
       const openWorkbenchAndNative = () => { writeView('native'); selectNativePanel() }
       const openCoordinator = (sessionId) => { if (!sessionId) { publish({ error: '这个项目还没有负责会话' }); return } writeView('native'); selectNativePanel(); openNativeSession(sessionId) }
       const openRoom = (id) => { setRoomId(id); publish({ error: '' }) }
+      const leads = v9Leads(st)
+      const curView = view || (leads.length ? 'leads' : 'projects')
+      const openLead = (id) => { setLeadId(id); setView('leads'); publish({ error: '' }) }
+      const closeLead = () => { setLeadId(null); publish({ error: '' }) }
       const brandHead = h('header', { className: 'ov8-head' },
         h('div', { className: 'ov8-brand' },
           h('div', { className: 'ov8-logo' }, icon(22)),
           h('div', null,
             h('h1', { className: 'ov8-title' }, 'AI 项目指挥台'),
-            h('div', { className: 'ov8-sub' }, '以项目为单位 · 负责人拆解分派 · 专长成员执行 · 只在需要你时来找你'))),
+            h('div', { className: 'ov8-sub' }, '负责人 → 专家团队 → 项目 · LEAD → SPECIALISTS → PROJECTS'))),
         h('div', { className: 'ov8-head-actions' },
           h('button', { type: 'button', className: 'ov8-btn', onClick: () => setAdmin(true) }, '高级管理'),
           h('button', { type: 'button', className: 'ov8-btn', onClick: openWorkbenchAndNative }, '切回 DSH 原生界面')))
-      if (!st) return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench' }, h('style', null, CSS + ' ' + V8_CSS), h('div', { className: 'ov8-wrap' }, brandHead, h(Banner, { snap }), snap.loading ? h('div', { className: 'ov8-empty' }, '正在读取项目状态…') : h('div', { className: 'ov8-empty' }, '项目指挥台暂时不可用；请稍候重试或切回原生界面。')))
+      if (!st) return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench' }, h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS), h('div', { className: 'ov8-wrap' }, brandHead, h(Banner, { snap }), snap.loading ? h('div', { className: 'ov8-empty' }, '正在读取项目状态…') : h('div', { className: 'ov8-empty' }, '项目指挥台暂时不可用；请稍候重试或切回原生界面。')))
       const onboarded = !!(st.preferences && st.preferences.onboarding && st.preferences.onboarding.completed)
       const projects = Object.values(st.projects || {})
       const questions = (Array.isArray(st.userQuestions) ? st.userQuestions : Object.values(st.userQuestions || {})).filter((q) => q && (q.status === undefined || q.status === 'open'))
@@ -1205,7 +1573,11 @@ window.__ModuleLoader__.load({
       const finished = enriched.filter((x) => isFinished(x.p)).sort((a, b) => String(b.p.updatedAt || '').localeCompare(String(a.p.updatedAt || '')))
       const kpis = v8Kpis(st, projects, questions, proposals)
       const shownMine = filter === 'all' ? mine : mine.filter((x) => v8MatchFilter(x.sig, filter))
-      const openNew = () => { setForm({ title: '', brief: '', acceptance: '', accessMode: 'full' }); setDetail(null); setFormError(''); setModal('new') }
+      const leadById = (id) => leads.find((l) => l && l.id === id) || null
+      const openNew = (ownerOpt) => {
+        const preset = typeof ownerOpt === 'string' && leadById(ownerOpt) ? ownerOpt : ''
+        setForm({ title: '', brief: '', acceptance: '', accessMode: 'full', ownerChoice: preset }); setDetail(null); setFormError(''); setModal('new')
+      }
       const openEdit = (p) => {
         setModal({ edit: p.id }); setForm(null); setDetail(null); setFormError(''); setMemKey(''); setMemVal('')
         fetchJson('project?id=' + encodeURIComponent(p.id)).then((data) => {
@@ -1214,20 +1586,87 @@ window.__ModuleLoader__.load({
           setForm({ title: d.title || '', brief: d.brief || '', acceptance: d.acceptance || '', accessMode: d.accessMode || 'full', members: (d.members || []).map((m) => (typeof m === 'string' ? m : (m.sessionId || m.id || ''))).join('\n') })
         }).catch((e) => setFormError(e && e.message || String(e)))
       }
+      const openAppend = (p) => { setModal({ append: p.id }); setForm({ instruction: '' }); setFormError(''); setSubmitting(false) }
+      const openComplete = (p) => { setModal({ complete: p.id }); setForm(null); setFormError(''); setSubmitting(false) }
+      const openTerminate = (p) => { setModal({ terminate: p.id }); setForm({ reason: '', ack: false }); setFormError(''); setSubmitting(false) }
       const reloadDetail = (id) => fetchJson('project?id=' + encodeURIComponent(id)).then((data) => { setDetail(data.project); return data.project })
+      const refreshQuiet = async () => { try { await refreshSummary() } catch { /* 忽略 */ } }
+      const pauseProject = (p) => {
+        const a = v8PauseAction(p)
+        if (a.disabled) return
+        const next = p.status === 'paused' ? 'open' : 'paused'
+        run(async () => { await act('updateProject', { projectId: p.id, project: { status: next } }); await refreshSummary() })
+      }
       const submitNew = async () => {
         if (submitting) return
         const f = form || {}
         const title = String(f.title || '').trim(); const brief = String(f.brief || '').trim()
         if (!title) { setFormError('请填写项目名'); return }
         if (!brief) { setFormError('请填写项目目标'); return }
+        const choice = String(f.ownerChoice || '') || (leads.length === 0 ? '__new__' : '')
+        if (!choice && leads.length > 0) { setFormError('请先选择由哪位负责人接手这个项目，或显式选择「新建负责人」'); return }
         setFormError(''); setSubmitting(true)
         try {
-          const r = await act('createProject', { title, brief, acceptance: String(f.acceptance || '').trim(), accessMode: f.accessMode === 'workspace' ? 'workspace' : 'full' })
-          const created = r && r.created
-          setModal(null); setForm(null); setDetail(null); setSubmitting(false)
-          if (created && created.sessionId) openCoordinator(created.sessionId)
-          else publish({ error: '项目已创建，但没有返回负责会话' })
+          const payload = { title, brief, acceptance: String(f.acceptance || '').trim(), accessMode: f.accessMode === 'workspace' ? 'workspace' : 'full' }
+          if (choice === '__new__') {
+            const r = await act('createProject', payload)
+            const created = r && r.created
+            setModal(null); setForm(null); setDetail(null); setSubmitting(false)
+            await refreshQuiet()
+            setView('leads')
+            flash('已新建负责人会话并创建项目：' + title, created && created.sessionId)
+            if (leads.length === 0 && created && created.sessionId) openCoordinator(created.sessionId)
+          } else {
+            const lead = leadById(choice)
+            const r = await act('createProjectForLead', Object.assign({ ownerSessionId: choice }, payload))
+            const created = r && r.created
+            setModal(null); setForm(null); setDetail(null); setSubmitting(false)
+            await refreshQuiet()
+            setView('leads')
+            flash('项目「' + title + '」已交给负责人 ' + ((lead && lead.name) || choice) + '，初始项目消息已发送至其会话', (created && created.sessionId) || choice)
+          }
+        } catch (e) { setFormError(e && e.message || String(e)); setSubmitting(false) }
+      }
+      const submitAppend = async () => {
+        if (submitting || !modal || !modal.append) return
+        const pid = modal.append
+        const f = form || {}
+        const instruction = String(f.instruction || '').trim()
+        if (!instruction) { setFormError('请填写要追加的内容'); return }
+        const p = (st.projects && st.projects[pid]) || {}
+        setFormError(''); setSubmitting(true)
+        try {
+          await act('appendProjectInstruction', { projectId: pid, instruction })
+          setModal(null); setForm(null); setSubmitting(false)
+          await refreshQuiet()
+          flash('追加内容已记录并通知负责人更新计划（项目：' + (p.title || pid) + '）', p.ownerSessionId || null)
+        } catch (e) { setFormError(e && e.message || String(e)); setSubmitting(false) }
+      }
+      const submitComplete = async () => {
+        if (submitting || !modal || !modal.complete) return
+        const pid = modal.complete
+        const p = (st.projects && st.projects[pid]) || {}
+        setFormError(''); setSubmitting(true)
+        try {
+          await act('completeProject', { projectId: pid })
+          setModal(null); setForm(null); setSubmitting(false)
+          await refreshQuiet()
+          flash('项目「' + (p.title || pid) + '」已标记完成，完成时间与审计已记录', p.ownerSessionId || null)
+        } catch (e) { setFormError(e && e.message || String(e)); setSubmitting(false) }
+      }
+      const submitTerminate = async () => {
+        if (submitting || !modal || !modal.terminate) return
+        const pid = modal.terminate
+        const p = (st.projects && st.projects[pid]) || {}
+        const f = form || {}
+        if (!f.ack) { setFormError('请勾选确认：终止项目将取消其所有未结束任务'); return }
+        setFormError(''); setSubmitting(true)
+        try {
+          const r = await act('terminateProject', { projectId: pid, reason: String(f.reason || '').trim() })
+          const term = r && r.terminated
+          setModal(null); setForm(null); setSubmitting(false)
+          await refreshQuiet()
+          flash('项目「' + (p.title || pid) + '」已终止' + (term && Array.isArray(term.cancelledTasks) ? '，取消了 ' + term.cancelledTasks.length + ' 个未结束任务' : '') + '，历史与产物已保留', p.ownerSessionId || null)
         } catch (e) { setFormError(e && e.message || String(e)); setSubmitting(false) }
       }
       const submitEdit = async () => {
@@ -1240,12 +1679,6 @@ window.__ModuleLoader__.load({
           await act('updateProject', { projectId: modal.edit, project: { title: String(f.title).trim(), brief: String(f.brief).trim(), acceptance: String(f.acceptance || '').trim(), accessMode: f.accessMode === 'workspace' ? 'workspace' : 'full', members: String(f.members || '').split(/\n+/).map((x) => x.trim()).filter(Boolean) } })
           setModal(null); setForm(null); setDetail(null); setSubmitting(false)
         } catch (e) { setFormError(e && e.message || String(e)); setSubmitting(false) }
-      }
-      const pauseProject = (p) => {
-        const a = v8PauseAction(p)
-        if (a.disabled) return
-        const next = p.status === 'paused' ? 'open' : 'paused'
-        run(async () => { await act('updateProject', { projectId: p.id, project: { status: next } }); await refreshSummary() })
       }
       const decideCards = []
       questions.forEach((q) => {
@@ -1273,43 +1706,112 @@ window.__ModuleLoader__.load({
         onOpen: () => openRoom(x.p.id),
         onCoordinator: () => openCoordinator(x.p.ownerSessionId || (x.sig.owner && x.sig.owner.sessionId)),
         onEdit: () => openEdit(x.p),
+        onAppend: () => openAppend(x.p),
+        onComplete: () => openComplete(x.p),
+        onTerminate: () => openTerminate(x.p),
       })
+      const curLead = leadId ? leadById(leadId) : null
       const modalFields = (() => {
         if (!modal) return null
-        const editing = modal !== 'new'
+        const isEdit = !!(modal && modal.edit)
+        const isAppend = !!(modal && modal.append)
+        const isComplete = !!(modal && modal.complete)
+        const isTerminate = !!(modal && modal.terminate)
         const f = form || {}
         const setF = (k, v) => setForm(Object.assign({}, form || {}, { [k]: v }))
-        const fields = editing && !form ? h('div', { className: 'orch-muted' }, formError ? formError : '正在读取项目详情…') : h(React.Fragment, null,
-          h('div', { className: 'orch-field' }, h('label', null, '项目名'), h('input', { className: 'orch-input', 'data-orch-first-field': '', value: f.title || '', maxLength: 120, disabled: submitting, onChange: (e) => setF('title', e.target.value) })),
-          h('div', { className: 'orch-field' }, h('label', null, editing ? '目标（goal brief）' : '目标（必填）'), h('textarea', { className: 'orch-input', style: { minHeight: 80 }, value: f.brief || '', disabled: submitting, onChange: (e) => setF('brief', e.target.value) })),
-          h('div', { className: 'orch-field' }, h('label', null, '验收标准（可选）'), h('textarea', { className: 'orch-input', style: { minHeight: 60 }, value: f.acceptance || '', disabled: submitting, onChange: (e) => setF('acceptance', e.target.value) })),
-          h('div', { className: 'orch-field' }, h('label', null, '成员权限'), h('select', { className: 'orch-input', value: f.accessMode || 'full', disabled: submitting, onChange: (e) => setF('accessMode', e.target.value) }, h('option', { value: 'full' }, '完全权限（默认）'), h('option', { value: 'workspace' }, '仅工作区内修改'))),
-          editing ? h('div', { className: 'orch-field' }, h('label', null, '成员会话 ID（每行一个，可选）'), h('textarea', { className: 'orch-input', style: { minHeight: 54 }, value: f.members || '', disabled: submitting, onChange: (e) => setF('members', e.target.value) })) : null,
-          editing && detail ? h('div', { style: { marginTop: 8 } },
-            h('div', { className: 'orch-muted', style: { fontSize: 12, marginBottom: 4 } }, '项目记忆（' + ((detail.memory || []).length) + '）'),
-            ((detail.memory || []).length ? (detail.memory || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key), h('div', { className: 'orch-val' }, e.value), h('button', { type: 'button', className: 'orch-btn small danger', disabled: submitting || busy, onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: modal.edit, operation: 'delete', key: e.key }); await reloadDetail(modal.edit) }) }, '删除'))) : h('div', { className: 'orch-muted', style: { fontSize: 12 } }, '这个项目还没有项目记忆。')),
-            h('div', { className: 'orch-grid2', style: { marginTop: 6 } },
-              h('input', { className: 'orch-input', placeholder: '记忆键名', value: memKey, disabled: submitting, onChange: (e) => setMemKey(e.target.value) }),
-              h('input', { className: 'orch-input', placeholder: '值（仅本项目可见）', value: memVal, disabled: submitting, onChange: (e) => setMemVal(e.target.value) })),
-            h('div', { className: 'orch-actions', style: { marginTop: 6 } }, h('button', { type: 'button', className: 'orch-btn small primary', disabled: submitting || busy || !memKey.trim() || !memVal.trim(), onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: modal.edit, operation: 'set', key: memKey.trim(), value: memVal.trim() }); setMemKey(''); setMemVal(''); await reloadDetail(modal.edit) }) }, '写入项目记忆'))) : null)
+        const field = (label, node) => h('div', { className: 'orch-field' }, h('label', null, label), node)
+        const btn = (label, onClick, opt) => h('button', { type: 'button', className: 'orch-btn' + (opt && opt.cls ? ' ' + opt.cls : ''), disabled: (opt && opt.disabled) || submitting || busy, 'data-orch': opt && opt.orch, onClick: onClick }, label)
+        let title = '发起新项目'; let body = null; let actions = null; let aria = '发起新项目'; let kind = 'new'
+        if (isEdit) kind = 'edit'; if (isAppend) kind = 'append'; if (isComplete) kind = 'complete'; if (isTerminate) kind = 'terminate'
+        if (kind === 'new') {
+          const choice = String(f.ownerChoice || '')
+          const opts = leads.map((l) => h('button', { key: l.id, type: 'button', className: 'ov9-option' + (choice === l.id ? ' active' : ''), 'data-orch': 'owner-option', 'data-orch-owner': l.id, 'aria-pressed': choice === l.id ? 'true' : 'false', disabled: submitting, onClick: () => setF('ownerChoice', l.id) },
+            h('span', null, l.name || '负责人'), h('small', null, '〔' + (l.roleLabel || '负责人') + '〕' + v9LeadStateLabel(l) + ' · 进行中 ' + String((l.counts || {}).activeProjects || 0) + ' 项目')))
+          const opts2 = opts.concat([h('button', { key: '__new__', type: 'button', className: 'ov9-option' + (choice === '__new__' ? ' active' : ''), 'data-orch': 'owner-option', 'data-orch-owner': '__new__', 'aria-pressed': choice === '__new__' ? 'true' : 'false', disabled: submitting, onClick: () => setF('ownerChoice', '__new__') },
+            h('span', null, '＋ 新建负责人'), h('small', null, '新开一个负责人会话专门负责此项目（v0.7 流程）'))])
+          body = h(React.Fragment, null,
+            field('交给哪位负责人（必选）', h('div', { className: 'ov9-option-row', 'data-orch': 'owner-options', role: 'radiogroup', 'aria-label': '选择负责人' }, opts2)),
+            !choice ? h('div', { className: 'orch-muted', style: { fontSize: 11.5, marginTop: 6, lineHeight: 1.6 } }, '默认复用现有负责人：在其名下创建项目并向该负责人会话发送初始项目消息，不新建负责人会话；如确需新负责人，请显式选择「＋ 新建负责人」。') : null,
+            field('项目名', h('input', { className: 'orch-input', 'data-orch-first-field': '', value: f.title || '', maxLength: 120, disabled: submitting, onChange: (e) => setF('title', e.target.value) })),
+            field('目标（必填）', h('textarea', { className: 'orch-input', style: { minHeight: 80 }, value: f.brief || '', disabled: submitting, onChange: (e) => setF('brief', e.target.value) })),
+            field('验收标准（可选）', h('textarea', { className: 'orch-input', style: { minHeight: 60 }, value: f.acceptance || '', disabled: submitting, onChange: (e) => setF('acceptance', e.target.value) })),
+            field('成员权限', h('select', { className: 'orch-input', value: f.accessMode || 'full', disabled: submitting, onChange: (e) => setF('accessMode', e.target.value) }, h('option', { value: 'full' }, '完全权限（默认）'), h('option', { value: 'workspace' }, '仅工作区内修改'))))
+          actions = h(React.Fragment, null,
+            btn(submitting ? '正在提交…' : (leads.length === 0 ? '创建并打开负责会话' : (choice === '__new__' ? '新建负责人并创建项目' : '创建项目并发送给负责人')), submitNew, { cls: 'primary', disabled: submitting, orch: 'submit-new' }),
+            btn('取消', closeModal, { orch: 'modal-cancel' }))
+        } else if (kind === 'edit') {
+          title = '修改项目'; aria = '修改项目'
+          body = (!form) ? h('div', { className: 'orch-muted' }, formError ? formError : '正在读取项目详情…') : h(React.Fragment, null,
+            field('项目名', h('input', { className: 'orch-input', 'data-orch-first-field': '', value: f.title || '', maxLength: 120, disabled: submitting, onChange: (e) => setF('title', e.target.value) })),
+            field('目标（goal brief）', h('textarea', { className: 'orch-input', style: { minHeight: 80 }, value: f.brief || '', disabled: submitting, onChange: (e) => setF('brief', e.target.value) })),
+            field('验收标准（可选）', h('textarea', { className: 'orch-input', style: { minHeight: 60 }, value: f.acceptance || '', disabled: submitting, onChange: (e) => setF('acceptance', e.target.value) })),
+            field('成员权限', h('select', { className: 'orch-input', value: f.accessMode || 'full', disabled: submitting, onChange: (e) => setF('accessMode', e.target.value) }, h('option', { value: 'full' }, '完全权限（默认）'), h('option', { value: 'workspace' }, '仅工作区内修改'))),
+            field('成员会话 ID（每行一个，可选）', h('textarea', { className: 'orch-input', style: { minHeight: 54 }, value: f.members || '', disabled: submitting, onChange: (e) => setF('members', e.target.value) })),
+            detail ? h('div', { style: { marginTop: 8 } },
+              h('div', { className: 'orch-muted', style: { fontSize: 12, marginBottom: 4 } }, '项目记忆（' + ((detail.memory || []).length) + '）'),
+              ((detail.memory || []).length ? (detail.memory || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key), h('div', { className: 'orch-val' }, e.value), h('button', { type: 'button', className: 'orch-btn small danger', disabled: submitting || busy, onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: modal.edit, operation: 'delete', key: e.key }); await reloadDetail(modal.edit) }) }, '删除'))) : h('div', { className: 'orch-muted', style: { fontSize: 12 } }, '这个项目还没有项目记忆。')),
+              h('div', { className: 'orch-grid2', style: { marginTop: 6 } },
+                h('input', { className: 'orch-input', placeholder: '记忆键名', value: memKey, disabled: submitting, onChange: (e) => setMemKey(e.target.value) }),
+                h('input', { className: 'orch-input', placeholder: '值（仅本项目可见）', value: memVal, disabled: submitting, onChange: (e) => setMemVal(e.target.value) })),
+              h('div', { className: 'orch-actions', style: { marginTop: 6 } }, h('button', { type: 'button', className: 'orch-btn small primary', disabled: submitting || busy || !memKey.trim() || !memVal.trim(), onClick: () => run(async () => { await act('editMemory', { scope: 'project', targetId: modal.edit, operation: 'set', key: memKey.trim(), value: memVal.trim() }); setMemKey(''); setMemVal(''); await reloadDetail(modal.edit) }) }, '写入项目记忆'))) : null)
+          actions = h(React.Fragment, null,
+            btn(submitting ? '正在提交…' : '保存修改', submitEdit, { cls: 'primary', disabled: submitting || !form || busy, orch: 'submit-edit' }),
+            btn('取消', closeModal, { orch: 'modal-cancel' }))
+        }
+        else if (kind === 'append') {
+          const p = (st.projects && st.projects[modal.append]) || {}
+          const lead = sessionOf(p.ownerSessionId)
+          title = '追加内容 · ' + (p.title || p.id); aria = '追加项目内容'
+          body = h(React.Fragment, null,
+            h('div', { className: 'orch-muted', style: { fontSize: 12, marginBottom: 10, lineHeight: 1.65 } }, '追加要求或背景会写入项目更新记录与审计，并向该项目的负责人会话（' + (lead ? (lead.roleLabel || '总控') + ' · ' + v9CleanName(lead.roleLabel, lead.name) : '负责人') + '）发送清晰消息，请其更新计划与安排。不会新建负责人或专家，也不会自动下发新任务。'),
+            field('追加内容（必填）', h('textarea', { className: 'orch-input', 'data-orch-first-field': '', style: { minHeight: 110 }, value: f.instruction || '', disabled: submitting, onChange: (e) => setF('instruction', e.target.value) })),
+            h('div', { className: 'orch-muted', style: { fontSize: 11.5, marginTop: 4 } }, '发送给负责人的消息会包含：项目名 + 追加内容 +「请更新计划与安排」。'))
+          actions = h(React.Fragment, null,
+            btn(submitting ? '正在发送…' : '确认追加并通知负责人', submitAppend, { cls: 'primary', disabled: submitting, orch: 'submit-append' }),
+            btn('取消', closeModal, { orch: 'modal-cancel' }))
+        } else if (kind === 'complete') {
+          const p = (st.projects && st.projects[modal.complete]) || {}
+          title = '完成项目 · ' + (p.title || p.id); aria = '完成项目'
+          const openCount = Number(p.openTaskCount || 0)
+          body = h('div', { className: 'ov9-confirm-box' },
+            openCount > 0 ? ('当前仍有 ' + openCount + ' 个未结束任务，项目暂时不能标记完成。请先在项目中结束这些任务（完成或取消）。') : '确认将该项目的状态设为「已完成」？将记录完成时间与操作审计；项目卡和作战室随即转为只读（已完成）。所有历史任务、消息与产物都会保留。')
+          actions = h(React.Fragment, null,
+            btn(submitting ? '正在完成…' : '确认完成', submitComplete, { cls: 'primary', disabled: submitting || openCount > 0, orch: 'confirm-complete' }),
+            btn('取消', closeModal, { orch: 'modal-cancel' }))
+        } else if (kind === 'terminate') {
+          const p = (st.projects && st.projects[modal.terminate]) || {}
+          title = '终止项目 · ' + (p.title || p.id); aria = '终止项目'
+          body = h(React.Fragment, null,
+            h('div', { className: 'ov9-confirm-box', 'data-orch': 'terminate-warning' },
+              h('div', null, '危险操作：终止后项目状态将变为「已取消」，以下影响会立即发生：'),
+              h('div', null, '· 该项目所有未结束任务（排队 / 等待 / 执行中 / 阻塞 / 待验收 / 已提交 / 中断等）会被取消；'),
+              h('div', null, '· 相关正在运行的成员 agent 会收到取消信号并停止当前执行；'),
+              h('div', null, '· 所有历史任务、消息、审计与产物记录都会保留，不会删除；'),
+              h('div', null, '· 只影响本项目的任务与成员，不会影响其他项目或负责人会话。')),
+            field('终止原因（可选）', h('input', { className: 'orch-input', value: f.reason || '', maxLength: 200, disabled: submitting, onChange: (e) => setF('reason', e.target.value) })),
+            h('label', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#ffd0d8', marginTop: 4 } },
+              h('input', { type: 'checkbox', 'data-orch': 'terminate-ack', checked: !!f.ack, disabled: submitting, onChange: (e) => setF('ack', !!(e && e.target && e.target.checked)) }),
+              h('span', null, '我确认终止该项目，并取消其所有未结束任务')))
+          actions = h(React.Fragment, null,
+            btn(submitting ? '正在终止…' : '确认终止项目', submitTerminate, { cls: 'danger', disabled: submitting || !f.ack, orch: 'confirm-terminate' }),
+            btn('取消', closeModal, { orch: 'modal-cancel' }))
+        }
         return h('div', { className: 'orch-modal-backdrop', onClick: (e) => { if (e && e.target === e.currentTarget) closeModal() } },
-          h('div', { className: 'orch-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': editing ? '修改项目' : '发起新项目' },
-            h('h2', { className: 'orch-modal-title' }, editing ? '修改项目' : '发起新项目'),
-            !editing ? h('div', { className: 'orch-muted', style: { fontSize: 12, marginBottom: 10, lineHeight: 1.6 } }, '提交后会在主工作区新建一个专门负责该项目的负责会话（新会话，不是复用旧会话），并把项目目标与验收标准发给它。') : null,
-            fields,
+          h('div', { className: 'orch-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': aria, 'data-orch-modal': kind },
+            h('h2', { className: 'orch-modal-title' }, title),
+            body,
             formError ? h('div', { className: 'orch-banner', role: 'alert', style: { marginTop: 8 } }, formError) : null,
-            h('div', { className: 'orch-row', style: { marginTop: 12 } },
-              h('button', { type: 'button', className: 'orch-btn primary', disabled: submitting || (editing && !form) || busy, onClick: () => { if (modal === 'new') submitNew(); else submitEdit() } }, submitting ? '正在提交…' : (editing ? '保存修改' : '创建并打开负责会话')),
-              h('button', { type: 'button', className: 'orch-btn', disabled: submitting, onClick: closeModal }, '取消'))))
+            h('div', { className: 'orch-row', style: { marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' } }, actions)))
       })()
       const filterChip = filter !== 'all' ? h('span', { className: 'ov8-filter-chip', 'data-orch': 'filter-chip' }, '筛选：' + (V8_FILTER_LABEL[filter] || filter), h('button', { type: 'button', className: 'ov8-btn ghost small', onClick: () => setFilter('all') }, '清除筛选')) : null
       const finishedBlock = h('details', { className: 'ov8-finished' },
         h('summary', null, '已完成 / 已取消（' + finished.length + '）'),
         finished.length ? finished.map((x) => {
           const p = x.p; const owner = sessionOf(p.ownerSessionId)
-          return h('div', { key: p.id, className: 'ov8-finished-item' },
+          return h('div', { key: p.id, className: 'ov8-finished-item', 'data-orch-card': p.id, 'data-orch-state': x.sig.state },
             h('span', null, p.title + ' · 负责人：' + ((owner && owner.name) || '—')),
             h('span', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { className: 'ov9-reason', 'data-orch': 'projects-readonly' }, '已结束 · 只读'),
               V8Badge({ state: x.sig.state }),
               h('button', { type: 'button', className: 'ov8-btn ghost small', disabled: busy, onClick: () => openRoom(p.id) }, '查看分工'),
               owner ? h('button', { type: 'button', className: 'ov8-btn small', onClick: () => openCoordinator(p.ownerSessionId) }, '打开会话') : null))
@@ -1325,25 +1827,64 @@ window.__ModuleLoader__.load({
         },
         onEdit: () => { const live = (st.projects && st.projects[roomId]) || null; if (live) openEdit(live) },
         onPause: pauseProject,
+        onAppend: (p) => { openAppend(p) },
+        onComplete: (p) => { openComplete(p) },
+        onTerminate: (p) => { openTerminate(p) },
       }) : null
-      return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench' },
-        h('style', null, CSS + ' ' + V8_CSS),
+      const viewTabs = (onboarded && st.mainWorkspaceId) ? h('div', { className: 'ov9-viewtabs', 'data-orch': 'view-tabs', role: 'tablist', 'aria-label': '视图切换' },
+        h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'leads' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'leads' ? ' active' : ''), 'data-orch-view': 'leads', onClick: () => { setView('leads'); setLeadId(null) } }, v8Icon('lead', 15), h('span', null, '负责人'), h('span', { className: 'ov9-tab-count' }, leads.length)),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'projects' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'projects' ? ' active' : ''), 'data-orch-view': 'projects', onClick: () => { setView('projects'); setLeadId(null) } }, v8Icon('spark', 15), h('span', null, '全部项目'), h('span', { className: 'ov9-tab-count' }, projects.length))) : null
+      const noticeBar = notice && notice.text ? h('div', { className: 'ov9-notice', 'data-orch': 'notice', role: 'status' },
+        h('span', null, notice.text),
+        h('span', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          notice.sessionId ? h('button', { type: 'button', className: 'ov8-btn primary small', 'data-orch': 'notice-open-session', onClick: () => openCoordinator(notice.sessionId) }, '打开负责人会话') : null,
+          h('button', { type: 'button', className: 'ov8-btn ghost small', 'data-orch': 'notice-close', onClick: () => setNotice(null) }, '知道了'))) : null
+      const leadsSection = h('section', { className: 'ov8-section', 'data-orch': 'leads', 'aria-label': '负责人总览' },
+        h('div', { className: 'ov8-sec-head' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+            h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '负责人 · 指挥节点')),
+            h('span', { className: 'ov8-sec-count' }, 'LEADS ' + leads.length + ' · 等你决定 ' + String(leads.reduce((n, l) => n + Number((l && l.counts && l.counts.awaitingUser) || 0), 0)))),
+          h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy || submitting, 'data-orch-primary': 'new-project', onClick: () => openNew() }, '＋ 发起新项目')),
+        leads.length ? h('div', { className: 'ov9-lead-grid', 'data-orch': 'lead-grid' }, leads.map((l) => h(V9LeadCard, {
+          key: l.id, lead: l, busy: busy || submitting,
+          onDetail: () => openLead(l.id),
+          onNew: () => openNew(l.id),
+          onCoordinator: (sid) => openCoordinator(sid || l.id),
+        }))) : h('div', { className: 'ov8-empty', 'data-orch': 'leads-empty' }, v8Icon('lead', 20), h('span', null, '当前主工作区还没有负责人会话。可点击「＋ 发起新项目」并选择「新建负责人」开始。')),
+        h('div', { className: 'ov8-foot' }, h('button', { type: 'button', className: 'ov8-btn ghost small', onClick: () => setView('projects') }, '查看全部项目 →')))
+      const projectsSection = h('section', { className: 'ov8-section', 'data-orch': 'projects', 'aria-label': '我的项目' },
+        h('div', { className: 'ov8-sec-head' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } }, h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '我的项目 · 全部项目')), h('span', { className: 'ov8-sec-count' }, '进行中 ' + mine.length + ' · 显示 ' + shownMine.length), filterChip),
+          h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy || submitting, 'data-orch-primary': 'new-project', onClick: () => openNew() }, '＋ 发起新项目')),
+        mine.length ? (shownMine.length ? h('div', { className: 'ov8-grid' }, shownMine.map(cardNode)) : h('div', { className: 'ov8-empty' }, '当前筛选「' + (V8_FILTER_LABEL[filter] || filter) + '」下没有项目。', h('button', { type: 'button', className: 'ov8-btn small', onClick: () => setFilter('all') }, '清除筛选'))) : h('div', { className: 'ov8-empty' }, v8Icon('spark', 20), h('span', null, '还没有进行中的项目。点击「发起新项目」开始第一个项目。')),
+        finishedBlock,
+        h('div', { className: 'ov8-foot' }, h('button', { type: 'button', className: 'ov8-btn ghost small', onClick: () => setAdmin(true) }, '高级管理 · 调度台设置与全部旧功能')))
+      const detailSection = (curView === 'leads' && curLead) ? h(V9LeadDetail, {
+        key: curLead.id, lead: curLead, st, busy: busy || submitting,
+        onBack: closeLead,
+        onOpen: (pid) => openRoom(pid),
+        onCoordinator: (sid) => openCoordinator(sid || curLead.id),
+        onNewProject: (id) => openNew(id),
+        onEdit: (p) => openEdit(p),
+        onAppend: (p) => openAppend(p),
+        onComplete: (p) => openComplete(p),
+        onTerminate: (p) => openTerminate(p),
+      }) : null
+      return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench', 'data-orch-view-active': curView },
+        h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS),
         h('div', { className: 'ov8-wrap' },
           brandHead,
           h(Banner, { snap }),
-          onboarded && st.mainWorkspaceId ? h(V8Kpis, { kpis, filter, onFilter: setFilter }) : null,
+          noticeBar,
+          viewTabs,
           !onboarded ? h('div', { className: 'orch-card orch-section' }, h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 8 } }, '第一次使用需要先完成模型与预设初始化。'), h(PreferencesForm, { st, run: (fn) => run(fn), busy })) : null,
           !st.mainWorkspaceId ? h('div', { className: 'orch-card orch-section' }, h('div', { className: 'orch-muted', style: { lineHeight: 1.7 } }, '还没有设置主工作区。请进入「高级管理」设置主工作区后再发起项目。')) : null,
           decideCards.length ? h('section', { className: 'ov8-section', 'data-orch': 'decide', 'aria-label': '需要你决定' },
             h('div', { className: 'ov8-sec-head' }, h('h2', { className: 'ov8-sec-title' }, v8Icon('wait', 17), h('span', null, '需要你决定')), h('span', { className: 'ov8-sec-count' }, decideCards.length + ' 项')),
             h('div', { className: 'ov8-decide-list' }, decideCards)) : null,
-          onboarded && st.mainWorkspaceId ? h('section', { className: 'ov8-section', 'data-orch': 'projects', 'aria-label': '我的项目' },
-            h('div', { className: 'ov8-sec-head' },
-              h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } }, h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '我的项目')), h('span', { className: 'ov8-sec-count' }, '进行中 ' + mine.length + ' · 显示 ' + shownMine.length), filterChip),
-              h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy || submitting, 'data-orch-primary': 'new-project', onClick: openNew }, '＋ 发起新项目')),
-            mine.length ? (shownMine.length ? h('div', { className: 'ov8-grid' }, shownMine.map(cardNode)) : h('div', { className: 'ov8-empty' }, '当前筛选「' + (V8_FILTER_LABEL[filter] || filter) + '」下没有项目。', h('button', { type: 'button', className: 'ov8-btn small', onClick: () => setFilter('all') }, '清除筛选'))) : h('div', { className: 'ov8-empty' }, v8Icon('spark', 20), h('span', null, '还没有进行中的项目。点击「发起新项目」开始第一个项目。')),
-            finishedBlock,
-            h('div', { className: 'ov8-foot' }, h('button', { type: 'button', className: 'ov8-btn ghost small', onClick: () => setAdmin(true) }, '高级管理 · 调度台设置与全部旧功能'))) : null),
+          onboarded && st.mainWorkspaceId && curView === 'leads' && !curLead ? leadsSection : null,
+          onboarded && st.mainWorkspaceId && curView === 'leads' && curLead ? detailSection : null,
+          onboarded && st.mainWorkspaceId && curView === 'projects' ? h(React.Fragment, null, h(V8Kpis, { kpis, filter, onFilter: setFilter }), projectsSection) : null),
         room,
         modalFields)
     }
@@ -1400,7 +1941,7 @@ window.__ModuleLoader__.load({
       el.textContent = buildBadgeCss(mainId, legacySessions, leadWait)
     }
     if (typeof globalThis !== 'undefined' && globalThis.__ORCH_CLIENT_TEST__) {
-      globalThis.__ORCH_CLIENT_TEST__ = { mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL }
+      globalThis.__ORCH_CLIENT_TEST__ = { mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState }
     }
     return {
       inject: ['slots', 'contextMenus', 'uiWorkspace', 'layout'],

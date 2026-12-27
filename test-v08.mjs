@@ -332,7 +332,8 @@ function testV08Pure() {
     TK('f1', { sessionId: 's-F', assigneeName: '失败者', status: 'failed' }),
   ]
   const tm = SIG(SP(), teamTasks, ses2)
-  equal(tm.team.length, 5, 'team 去重聚合（同 session 合并、不同 seat 拆分、completed/failed 不计）')
+  // v0.9：已完成/失败任务的成员仍属于项目已分配专家，以「待命」保留在团队中（不再是 0 人）
+  equal(tm.team.length, 7, 'team 聚合：活跃成员去重 + 已完成/失败成员以待命保留')
   const zhang = tm.team.find((m) => m.name === '张三')
   equal(zhang.taskCount, 2, '张三同会话两任务合并 taskCount=2')
   equal(zhang.state, 'running', '合并后取最高优先级状态 running > submitted')
@@ -351,10 +352,13 @@ function testV08Pure() {
   equal(zhao.name, '赵六', 'assigneeName 缺失时取会话名')
   equal(zhao.specialtyLabel, 'QA 专长', 'specialtyLabel 透传')
   equal(zhao.roleLabel, '测试员', 'roleLabel from session')
-  equal(tm.team.some((m) => m.name === '路人' || m.name === '失败者'), false, '已完成/失败任务不进团队')
+  const lu = tm.team.find((m) => m.name === '路人'); const failer = tm.team.find((m) => m.name === '失败者')
+  ok(lu && lu.state === 'idle' && lu.stateLabel === TEAM_STATE_LABELS.idle, '已完成任务成员以待命保留')
+  ok(failer && failer.state === 'idle', '失败任务成员以待命保留')
+  ok(!lu.taskId && lu.lastTaskTitle, '待命成员不占活跃任务，但保留最近任务摘要')
   equal(tm.team[0].name, '王五', '排序：running 状态中 updatedAt 最新在前')
   equal(tm.team[0].updatedAt, '2026-01-03T11:00:00.000Z', '排序 updatedAt')
-  equal(tm.team[tm.team.length - 1].state, 'waiting', '排序：waiting 状态在最后')
+  equal(tm.team[tm.team.length - 1].state, 'idle', '排序：待命（idle）排在最后')
   for (const m of tm.team) { ok(m.lastActivityAt === null || typeof m.lastActivityAt === 'string', 'lastActivityAt 类型'); ok(typeof m.progress === 'string', 'progress 摘要字段') }
   const longTitle = '长'.repeat(120) + '尾巴'
   const clip = SIG(SP(), [TK('L1', { sessionId: 's-L', assigneeName: '长名', title: longTitle, lastProgress: '进'.repeat(150) })], ses2)
