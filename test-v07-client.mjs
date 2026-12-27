@@ -106,7 +106,12 @@ const state = {
     c3: { id: 'c3', kind: 'coordinator', name: '总控 · 项目丙' }
   },
   projects: {
-    p1: { id: 'p1', title: '项目甲', status: 'in_progress', ownerSessionId: 'c1', accessMode: 'full', updatedAt: '2026-01-03T00:00:00Z', recent: { title: '任务一', status: 'running', lastProgress: '完成接口设计' } },
+    p1: { id: 'p1', title: '项目甲', status: 'in_progress', ownerSessionId: 'c1', accessMode: 'full', updatedAt: '2026-01-03T00:00:00Z', recent: { title: '任务一', status: 'running', lastProgress: '完成接口设计' },
+      state: 'active', stateLabel: '推进中', lastActivityAt: '2026-01-03T00:10:00Z',
+      waiting: { question: 1, proposal: 0, running: 3, review: 0, owner: 2, dependency: 0, queued: 0, interrupt: 0, lost: 0, failed: 0 },
+      team: [{ key: 'm1', sessionId: 'm1', name: '研发员 · 张三', roleLabel: '研发', state: 'running', stateLabel: '执行中', taskTitle: '完成接口设计', progress: '完成接口设计' }],
+      owner: { sessionId: 'c1', name: '总控 · 项目甲', roleLabel: '负责人', found: true, lost: false },
+      stuck: { kind: 'question', text: '等你决定：要选方案 A 还是方案 B？' }, activeCount: 3 },
     p2: { id: 'p2', title: '项目乙', status: 'paused', ownerSessionId: 'c2', accessMode: 'workspace', updatedAt: '2026-01-02T00:00:00Z', recent: null },
     p3: { id: 'p3', title: '旧项目丙', status: 'done', ownerSessionId: 'c3', accessMode: 'full', updatedAt: '2026-01-01T00:00:00Z', recent: null },
     p4: { id: 'p4', title: '没有负责人的项目', status: 'in_progress', ownerSessionId: 'missing', accessMode: 'full', updatedAt: '2026-01-04T00:00:00Z', recent: null }
@@ -132,14 +137,14 @@ globalThis.fetch = async (url, opts) => {
 store.set(T.VIEW_KEY, 'workbench'); hookState.clear()
 const overlayEl = h(T.WorkbenchOverlay, {})
 const overlayHtml = topRender(overlayEl)
-assert(overlayHtml.includes('项目工作台') && overlayHtml.includes('切回 DSH 原生界面'), 'overlay shows workbench when view=workbench')
+assert(overlayHtml.includes('AI 项目指挥台') && overlayHtml.includes('切回 DSH 原生界面'), 'overlay shows v0.8 指挥台 when view=workbench')
 assert(src.includes("'data-orch': 'overlay'"), 'overlay root marker present in source')
 const mainHtml = topRender(h(T.MainPanelWindow, {}))
 assert(mainHtml.includes('正在打开项目工作台'), 'main panel placeholder shown while overlay is active')
 store.set(T.VIEW_KEY, 'native'); hookState.clear()
 eq(topRender(h(T.WorkbenchOverlay, {})), '', 'overlay renders nothing in native mode')
 const nativeMainHtml = topRender(h(T.MainPanelWindow, {}))
-assert(nativeMainHtml.includes('项目工作台'), 'native-mode main panel (sidebar 项目 entry) mounts the workbench')
+assert(nativeMainHtml.includes('AI 项目指挥台'), 'native-mode main panel (sidebar 项目 entry) mounts the workbench')
 const headerEl = h(T.HeaderReturn, {})
 const headerHtml = topRender(headerEl)
 assert(headerHtml.includes('← 返回项目'), 'conversation.header.leading shows ← 返回项目 in native mode')
@@ -182,29 +187,41 @@ await tick(); await tick(); await tick()
 store.set(T.VIEW_KEY, 'workbench'); hookState.clear(); hookState.clear()
 const wbEl = h(T.Workbench, {})
 const wbHtml = topRender(wbEl)
-assert(wbHtml.includes('我的项目（3）'), '我的项目 lists active projects (done moved out, missing-owner kept): ' + (wbHtml.match(/我的项目（\d+）/) || [''])[0])
+assert(wbHtml.includes('我的项目') && wbHtml.includes('进行中 3'), '我的项目 lists active projects (done moved out, missing-owner kept)')
 assert(wbHtml.includes('项目甲') && wbHtml.includes('项目乙') && wbHtml.includes('没有负责人的项目'), 'project titles rendered')
-assert(wbHtml.includes('负责人：总控 · 项目甲'), 'owner name shown')
+assert(wbHtml.includes('〔负责人〕总控 · 项目甲'), 'owner name + role shown')
 assert(wbHtml.includes('推进中') && wbHtml.includes('已暂停') && wbHtml.includes('等你决定'), 'human status labels shown')
 assert(wbHtml.includes('完成接口设计'), 'progress summary shown')
-assert(wbHtml.includes('暂无进展'), 'no-progress fallback shown')
-assert(wbHtml.includes('等待子会话 3') && wbHtml.includes('待处理 2'), 'internal counts shown from leadWait')
+assert(wbHtml.includes('项目已暂停，继续后才会恢复推进'), 'paused card shows stuck explanation')
+assert(wbHtml.includes('等成员执行 3') && wbHtml.includes('等负责人处理 2'), 'human-readable wait pills shown from backend signal')
+assert(wbHtml.includes('项目负责人 · 负责拆解、分派与验收'), 'card explains owner role')
 assert(!wbHtml.includes('task_'), 'raw task ids are not rendered on cards')
-assert(wbHtml.includes('需要你决定（2）'), 'decide section shows questions and proposals')
+assert(wbHtml.includes('团队成员') && wbHtml.includes('研发员 · 张三') && wbHtml.includes('执行中'), 'team member chip with state shown')
+assert(wbHtml.includes('需要你决定') && wbHtml.includes('2 项'), 'decide section shows questions and proposals')
 assert(wbHtml.includes('要选方案 A 还是方案 B？') && wbHtml.includes('打开对话回答'), 'question text and 打开对话回答 button')
 assert(wbHtml.includes('所属角色：研发') && wbHtml.includes('前端专长') && wbHtml.includes('只改 client.js 与测试') && wbHtml.includes('需要长期维护'), 'proposal role/name/scope/reason shown')
-assert(wbHtml.includes('已完成（1）') && wbHtml.includes('旧项目丙'), 'finished section collapsed with done projects')
+assert(wbHtml.includes('已完成 / 已取消（1）') && wbHtml.includes('旧项目丙'), 'finished section collapsed with done projects')
 assert(!wbHtml.includes('总览'), 'daily workbench does not show admin tabs')
 assert(!wbHtml.includes('角色与专长'), 'daily workbench hides admin tabs (角色与专长)')
 
-// open coordinator session from a card -> native view + openSession(c1)
+// clicking a card opens the 项目作战室 drawer in place (does NOT jump to chat); 打开负责人会话 inside the drawer jumps to native + openSession(c1)
 openedSessions = []; layoutCalls.length = 0
-const cardBtn = findAll(wbEl, (n) => n.props && n.props['aria-label'] === '打开负责会话：项目甲')[0]
+const cardBtn = findAll(wbEl, (n) => n.props && n.props['aria-label'] === '查看分工：项目甲')[0]
 assert(cardBtn, 'project card is keyboard accessible (role=button, tabIndex=0)')
 eq(cardBtn.props.role, 'button', 'card role=button'); eq(cardBtn.props.tabIndex, 0, 'card tabIndex=0')
 cardBtn.props.onClick()
-eq(T.readView(), 'native', 'opening a project switches to native view')
-assert(openedSessions.includes('c1'), 'card click opens coordinator session c1')
+await tick(); await tick()
+const roomRender = () => topRender(h(T.Workbench, {}))
+const roomHtml = roomRender()
+assert(roomHtml.includes('项目作战室') && roomHtml.includes('当前卡在哪'), 'card click opens project room drawer with stuck banner')
+assert(roomHtml.includes('等你决定') && roomHtml.includes('打开对话回答'), 'room surfaces pending decisions with answer action')
+assert(T.readView() === 'workbench', 'opening room keeps workbench view (no jump to chat)')
+assert(layoutCalls.length === 0 && openedSessions.length === 0, 'no session opened just by opening the room')
+const roomBtn = findAll(h(T.Workbench, {}), (n) => n.type === 'button' && render(n.children).includes('打开负责人会话'))[0]
+assert(roomBtn, 'room offers 打开负责人会话')
+roomBtn.props.onClick()
+eq(T.readView(), 'native', 'opening coordinator from room switches to native view')
+assert(openedSessions.includes('c1'), 'room action opens coordinator session c1')
 assert(layoutCalls.includes(null), 'layout.selectPanel(null) returns to native panel')
 
 // 切回原生界面 button

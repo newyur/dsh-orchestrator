@@ -167,6 +167,106 @@ function normalize(raw) {
   return s
 }
 
+// ===== v0.8 AI 项目指挥台：项目信号推导（顶层状态优先级 / 等待分类 / 团队聚合） =====
+export const PROJECT_STATE_LABELS = { awaiting_user: '等你决定', error: '异常', paused: '已暂停', active: '推进中', lead_idle: '待负责人推进', done: '已完成', cancelled: '已取消' }
+export const TEAM_STATE_LABELS = { lost: '会话失联', running: '执行中', submitted: '待验收', blocked: '待指示', needs_report: '待补交付', interrupted: '中断待确认', queued: '排队中', waiting: '等前置任务' }
+const TEAM_STATE_ORDER = ['lost', 'running', 'submitted', 'blocked', 'needs_report', 'interrupted', 'queued', 'waiting']
+function clipLine(v, n) { const s = String(v === undefined || v === null ? '' : v).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s }
+export function taskWaitCategory(t, lostSessions) {
+  if (!t) return null
+  const st = t.status
+  if (st === 'interrupted') return 'interrupt'
+  if (t.lostBlocked || ((st === 'running' || st === 'queued' || st === 'waiting') && lostSessions && lostSessions.has(t.sessionId))) return 'lost'
+  if (st === 'submitted') return 'review'
+  if (st === 'blocked' || st === 'needs_report') return 'owner'
+  if (st === 'running') return 'running'
+  if (st === 'queued') return 'queued'
+  if (st === 'waiting') return 'dependency'
+  return null
+}
+export function deriveProjectSignal(p, allTasks, sessions, roles, questions, proposals) {
+  const tasks = (allTasks || []).filter((t) => t && t.projectId === p.id)
+  const openQuestions = (questions || []).filter((q) => q && q.projectId === p.id && (q.status === undefined || q.status === 'open'))
+  const pendingProps = (proposals || []).filter((r) => r && r.status === 'pending' && r.projectId === p.id)
+  const sMap = sessions || {}
+  const lostSessions = new Set()
+  for (const id of Object.keys(sMap)) if (sMap[id] && sMap[id].lost) lostSessions.add(id)
+  const waiting = { question: openQuestions.length, proposal: pendingProps.length, running: 0, review: 0, owner: 0, dependency: 0, queued: 0, interrupt: 0, lost: 0, failed: 0 }
+  const teamMap = new Map()
+  const byCat = {}
+  let lastActivityAt = p.updatedAt || null
+  const bumpTime = (v) => { if (v && String(v).localeCompare(String(lastActivityAt || '')) > 0) lastActivityAt = v }
+  for (const t of tasks) {
+    bumpTime(t.updatedAt); if (t.activity && t.activity.lastActivityAt) bumpTime(t.activity.lastActivityAt)
+    if (t.status === 'failed') { waiting.failed++; (byCat.failed = byCat.failed || []).push(t); continue }
+    const cat = taskWaitCategory(t, lostSessions)
+    if (!cat) continue
+    waiting[cat]++
+    ;(byCat[cat] = byCat[cat] || []).push(t)
+    const key = t.sessionId || ('name:' + (t.assigneeName || '') + ':' + (t.roleRef || '') + ':' + (t.seat || 1))
+    const cur = teamMap.get(key)
+    const rec = sMap[t.sessionId] || null
+    const state = cat === 'lost' ? 'lost' : t.status
+    const entry = {
+      key, sessionId: t.sessionId || null, name: t.assigneeName || (rec && rec.name) || (t.roleRef || '成员'),
+      roleRef: t.roleRef || (rec && rec.roleRef) || null,
+      roleLabel: (rec && (rec.roleLabel || (rec.roleRef && roles && roles[rec.roleRef] && roles[rec.roleRef].label))) || (roles && t.roleRef && roles[t.roleRef] && roles[t.roleRef].label) || (t.roleRef || ''),
+      specialtyRef: t.specialtyRef || (rec && rec.specialtyRef) || null,
+      specialtyLabel: t.specialtyLabel || (rec && rec.specialtyLabel) || null,
+      seat: Number(t.seat || (rec && rec.seat) || 1) || 1,
+      state, stateLabel: TEAM_STATE_LABELS[state] || state,
+      category: cat, taskId: t.id, taskTitle: clipLine(t.title, 80),
+      progress: clipLine(t.lastProgress || t.blocker || t.error || '', 100),
+      updatedAt: t.updatedAt || null, lastActivityAt: (t.activity && t.activity.lastActivityAt) || null, taskCount: 1,
+    }
+    if (!cur) teamMap.set(key, entry)
+    else {
+      cur.taskCount++
+      const curIdx = TEAM_STATE_ORDER.indexOf(cur.state); const newIdx = TEAM_STATE_ORDER.indexOf(state)
+      if (newIdx >= 0 && (curIdx < 0 || newIdx < curIdx)) { const n = cur.taskCount; Object.assign(cur, entry, { taskCount: n }) }
+    }
+  }
+  const team = Array.from(teamMap.values())
+  team.sort((a, b) => { const ai = TEAM_STATE_ORDER.indexOf(a.state); const bi = TEAM_STATE_ORDER.indexOf(b.state); return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) })
+  const ownerRec = p.ownerSessionId ? sMap[p.ownerSessionId] : null
+  if (ownerRec && ownerRec.lastUpdateAt) bumpTime(ownerRec.lastUpdateAt)
+  const owner = p.ownerSessionId ? {
+    sessionId: p.ownerSessionId, name: (ownerRec && ownerRec.name) || '未指定负责会话',
+    roleRef: (ownerRec && ownerRec.roleRef) || 'dispatcher',
+    roleLabel: (ownerRec && ownerRec.roleLabel) || (roles && roles[(ownerRec && ownerRec.roleRef) || 'dispatcher'] && (roles[(ownerRec && ownerRec.roleRef) || 'dispatcher'].label || roles[(ownerRec && ownerRec.roleRef) || 'dispatcher'].name)) || '负责人',
+    lost: !!(ownerRec && ownerRec.lost), found: !!ownerRec,
+  } : null
+  let state
+  if (waiting.question + waiting.proposal > 0) state = 'awaiting_user'
+  else if (waiting.interrupt + waiting.lost + waiting.failed > 0) state = 'error'
+  else if (p.status === 'paused') state = 'paused'
+  else if (waiting.running + waiting.queued + waiting.dependency > 0) state = 'active'
+  else if (p.status === 'done') state = 'done'
+  else if (p.status === 'cancelled') state = 'cancelled'
+  else state = 'lead_idle'
+  const first = (cat) => (byCat[cat] || [])[0] || {}
+  let stuck
+  if (waiting.question > 0) stuck = { kind: 'question', text: '等你决定：' + clipLine(openQuestions[0].question, 60) }
+  else if (waiting.proposal > 0) stuck = { kind: 'proposal', text: '等你批准专长提案：' + clipLine(pendingProps[0].name || pendingProps[0].label || '', 40) }
+  else if (waiting.lost > 0) stuck = { kind: 'lost', text: '会话失联，等负责人处理「' + clipLine(first('lost').title, 40) + '」' }
+  else if (waiting.interrupt > 0) stuck = { kind: 'interrupt', text: '中断待确认：' + clipLine(first('interrupt').title, 40) }
+  else if (waiting.failed > 0) stuck = { kind: 'failed', text: '任务失败待处理：' + clipLine(first('failed').title, 40) }
+  else if (state === 'paused') stuck = { kind: 'paused', text: '项目已暂停，继续后才会恢复推进' }
+  else if (waiting.review > 0) stuck = { kind: 'review', text: '已提交，等负责人验收「' + clipLine(first('review').title, 40) + '」' }
+  else if (waiting.owner > 0) stuck = { kind: 'owner', text: '等负责人处理「' + clipLine(first('owner').title, 40) + '」' }
+  else if (waiting.running > 0) stuck = { kind: 'running', text: '等' + (first('running').assigneeName || '成员') + '完成「' + clipLine(first('running').title, 40) + '」' }
+  else if (waiting.queued > 0) stuck = { kind: 'queued', text: '排队等待并发名额「' + clipLine(first('queued').title, 40) + '」' }
+  else if (waiting.dependency > 0) stuck = { kind: 'dependency', text: '等前置任务完成「' + clipLine(first('dependency').title, 40) + '」' }
+  else if (state === 'done') stuck = { kind: 'done', text: '项目已完成' }
+  else if (state === 'cancelled') stuck = { kind: 'cancelled', text: '项目已取消' }
+  else stuck = { kind: 'lead_idle', text: '暂无在途任务，待负责人推进' }
+  const doneTasks = tasks.filter((t) => t.status === 'completed').sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')))
+  const dt = doneTasks[0]
+  const latestDone = dt ? { taskId: dt.id, title: clipLine(dt.title, 80), assigneeName: dt.assigneeName || '', completedAt: dt.completedAt || dt.updatedAt || null } : null
+  if (latestDone && latestDone.completedAt) bumpTime(latestDone.completedAt)
+  return { state, stateLabel: PROJECT_STATE_LABELS[state], waiting, team, owner, stuck, lastActivityAt, latestDone, activeCount: waiting.running + waiting.queued + waiting.dependency }
+}
+
 export function apply(ctx, config = {}) {
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
   const dataDir = config.dataDir || path.join(home, 'orchestrator', process.env.DSH_PROFILE || 'web')
@@ -2582,7 +2682,7 @@ export function apply(ctx, config = {}) {
     const project = state.projects[t.projectId]
     const man = t.artifactManifest && Array.isArray(t.artifactManifest.entries) ? t.artifactManifest.entries : undefined
     return {
-      id: t.id, projectId: t.projectId, projectTitle: project ? project.title : undefined, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, sessionId: t.sessionId, retries: t.retries || 0, updatedAt: t.updatedAt,
+      id: t.id, projectId: t.projectId, projectTitle: project ? project.title : undefined, parentSessionId: t.parentSessionId || null, title: t.title, status: t.status, assigneeName: t.assigneeName, roleRef: t.roleRef, sessionId: t.sessionId, specialtyRef: t.specialtyRef || null, specialtyLabel: t.specialtyLabel || null, seat: t.seat || 1, retries: t.retries || 0, updatedAt: t.updatedAt,
       dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn : [], waitingFor: t.waitingFor ? t.waitingFor.filter((id) => !state.tasks[id] || state.tasks[id].status !== 'completed') : [], queueReason: t.queueReason,
       sealed: !!t.sealedAt, submissionPending: !!t.submissionPending, sealedAt: t.sealedAt, submittedAt: t.submittedAt, completedAt: t.completedAt,
       interruptedAt: t.interruptedAt, interruptedFrom: t.interruptedFrom, interruptReason: t.interruptReason, lostBlocked: t.lostBlocked, risk: t.risk || null, reviewOf: t.reviewOf || null,
@@ -2697,7 +2797,8 @@ export function apply(ctx, config = {}) {
     }
     for (const p of Object.values(state.projects)) {
       const rec = recentByProject[p.id]
-      projects[p.id] = Object.assign(projectSummary(p), { recent: rec ? { title: String(rec.title || '').slice(0, 120), status: rec.status, lastProgress: String(rec.lastProgress || rec.blocker || rec.error || '').slice(0, 200), updatedAt: rec.updatedAt || null, assigneeName: rec.assigneeName || null } : null })
+      const signal = deriveProjectSignal(p, tasks, sessions, state.roles, Object.values(state.userQuestions), state.roleProposals)
+      projects[p.id] = Object.assign(projectSummary(p), { recent: rec ? { title: String(rec.title || '').slice(0, 120), status: rec.status, lastProgress: String(rec.lastProgress || rec.blocker || rec.error || '').slice(0, 200), updatedAt: rec.updatedAt || null, assigneeName: rec.assigneeName || null } : null }, signal)
     }
     const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
     return { ok: true, data: {
@@ -2862,7 +2963,11 @@ export function apply(ctx, config = {}) {
     if (!p) throw new Error('项目不存在')
     const prof = state.entities && state.entities.projects && state.entities.projects[p.id]
     const memory = prof && Array.isArray(prof.memory) ? clone(prof.memory) : []
-    return { ok: true, data: { project: Object.assign(projectSummary(p, true), { memory }) } }
+    const signal = deriveProjectSignal(p, Object.values(state.tasks), state.sessions, state.roles, Object.values(state.userQuestions), state.roleProposals)
+    const tasks = Object.values(state.tasks).filter((t) => t && t.projectId === p.id)
+      .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))
+      .slice(0, 300).map((t) => compactTask(t))
+    return { ok: true, data: { project: Object.assign(projectSummary(p, true), { memory }, signal, { tasks }) } }
   }
   function specialtyDetail(req) {
     const q = qOf(req); const sp = state.specialties[q.get('id') || '']
