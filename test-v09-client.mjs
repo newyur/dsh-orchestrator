@@ -451,5 +451,37 @@ assert(!wb().includes('prefers-color-scheme: light'), 'workbench dark theme is i
   assert(/\.ov8 \.orch-modal \{ max-height:calc\(100vh - 24px\); max-height:calc\(100dvh - 24px\); padding:14px 12px; \}/.test(media640), 'mobile modal dialog max-height/padding tightened')
 }
 
+// ---- 15. v0.9.1 滚动回归：工作台根 overlay 受限高度滚动容器 + admin 全屏浮层 ----
+{
+  const cssText = T.V9_CSS.replace(/\s+/g, ' ')
+  const rules = []
+  const re = /([^{}]+)\{([^{}]*)\}/g
+  let mm
+  while ((mm = re.exec(cssText))) rules.push({ sel: mm[1].trim(), body: mm[2].trim() })
+  const rulesOf = (sel) => rules.filter((r) => r.sel.split(',').map((s2) => s2.trim()).includes(sel))
+  const decl = (body, prop) => { const m = body.match(new RegExp('(?:^|;)\\s*' + prop.replace(/-/g, '\\-') + '\\s*:\\s*([^;]+)')); return m ? m[1].trim() : '' }
+  const ovr = rulesOf('.orch-overlay')
+  assert(ovr.length >= 1, 'workbench root .orch-overlay scroll container rule present in V9_CSS')
+  const top = ovr[0].body
+  eq(decl(top, 'position'), 'absolute', 'overlay is positioned against host frame (no longer static; v0.8 regression)')
+  assert(/inset\s*:\s*0/.test(top), 'overlay fills host frame (inset:0) so it gets a bounded height')
+  eq(decl(top, 'overflow-y'), 'auto', 'overlay scrolls vertically')
+  eq(decl(top, 'overflow-x'), 'hidden', 'overlay never scrolls horizontally')
+  eq(decl(top, 'z-index'), '30', 'overlay sits above host page, below room/modal')
+  eq(decl(top, 'overscroll-behavior'), 'contain', 'overlay does not chain wheel scroll to host page')
+  eq(decl(top, '-webkit-overflow-scrolling'), 'touch', 'iOS momentum scroll kept')
+  assert(!ovr.some((r) => /(?:^|;)\s*overflow\s*:\s*(hidden|visible|clip)(?:\s*;|\s*$)/.test(r.body)), 'no .orch-overlay rule short-circuits scrolling with overflow:hidden')
+  const adm = rulesOf('.orch-overlay[data-orch="admin"]')
+  assert(adm.length >= 1, 'admin overlay rule present')
+  eq(decl(adm[0].body, 'position'), 'fixed', 'admin page is a fixed full-screen layer')
+  assert(/inset\s*:\s*0/.test(adm[0].body), 'admin page fills viewport')
+  eq(decl(adm[0].body, 'overflow-y'), 'auto', 'admin page scrolls vertically')
+  eq(decl(adm[0].body, 'z-index'), '60', 'admin page above workbench overlay')
+  const mdRules = rulesOf('.ov8 .orch-modal')
+  assert(mdRules.some((r) => decl(r.body, 'overscroll-behavior') === 'contain'), 'modal dialog does not chain wheel scroll to overlay behind')
+  assert(/h\('div', \{ className: 'orch-overlay', 'data-orch': 'admin' \}/.test(src), 'admin branch renders root div .orch-overlay[data-orch=admin]')
+  assert(/h\('style', null, CSS \+ ' ' \+ V8_CSS \+ ' ' \+ V9_CSS\)/.test(src), 'admin branch injects CSS + V8_CSS + V9_CSS (scroll rules reach admin page)')
+}
+
 console.log('test-v09-client passed, assertions: ' + passed)
 process.exit(0)

@@ -929,6 +929,9 @@ window.__ModuleLoader__.load({
       '.ov8 { --ov8-bg:#05070f; --ov8-text:#dbe9ff; --ov8-text-2:#a9bcdd; --ov8-muted:#6c82a6; --ov8-line:rgba(34,211,238,.26); --ov8-line-2:rgba(34,211,238,.10); --ov8-panel:rgba(10,20,40,.66); --ov8-panel-2:rgba(10,20,40,.42); --ov8-radius:4px; --ov8-shadow:0 18px 50px rgba(0,0,0,.55), 0 0 0 1px rgba(34,211,238,.07), 0 0 34px rgba(34,211,238,.07); --v9-cyan:#22d3ee; --v9-violet:#b26bff; --v9-magenta:#ff4fd8; --v9-green:#3dfca8; --v9-amber:#ffb547; --v9-red:#ff5c7a; --v9-mono:"JetBrains Mono","Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace; --v9-sans:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; position:relative; isolation:isolate; min-height:100vh; background:#05070f !important; color:var(--ov8-text); font-family:var(--v9-sans); }',
       '.ov8::before { content:""; position:fixed; inset:0; z-index:-2; pointer-events:none; background: radial-gradient(1100px 620px at 10% -12%, rgba(34,211,238,.16), transparent 62%), radial-gradient(900px 520px at 100% -6%, rgba(178,107,255,.15), transparent 58%), radial-gradient(900px 600px at 50% 118%, rgba(255,79,216,.10), transparent 60%), linear-gradient(rgba(34,211,238,.05) 1px, transparent 1px) 0 0/44px 44px, linear-gradient(90deg, rgba(34,211,238,.05) 1px, transparent 1px) 0 0/44px 44px; }',
       '.ov8::after { content:""; position:fixed; inset:0; z-index:-1; pointer-events:none; background: repeating-linear-gradient(0deg, rgba(255,255,255,.022) 0 1px, transparent 1px 3px); }',
+      // v0.9.1 滚动修复：工作台根 overlay 必须是受限高度的滚动容器（v0.8 重写 CSS 时丢失此规则，导致内容被宿主 frame 的 overflow:hidden 裁切、滚轮无法滚动）
+      '.orch-overlay { position:absolute; inset:0; z-index:30; overflow-y:auto; overflow-x:hidden; pointer-events:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; background:var(--ov8-bg,#05070f); color:var(--ov8-text,#dbe9ff); }',
+      '.orch-overlay[data-orch="admin"] { position:fixed; inset:0; z-index:60; overflow-y:auto; overflow-x:hidden; background:#05070f; color:var(--ov8-text,#dbe9ff); }',
       '.ov8 .ov8-wrap { position:relative; max-width:1480px; margin:0 auto; padding:26px 32px 68px; overflow-x:clip; }',
       '.ov8 .ov8-head { border-bottom:1px solid var(--ov8-line-2); padding-bottom:16px; }',
       '.ov8 .ov8-logo { border-radius:6px; clip-path:polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px); color:var(--v9-cyan); background:linear-gradient(140deg, rgba(34,211,238,.18), rgba(178,107,255,.14)); border:1px solid rgba(34,211,238,.42); box-shadow:0 0 24px rgba(34,211,238,.28), inset 0 0 14px rgba(34,211,238,.12); }',
@@ -1010,7 +1013,7 @@ window.__ModuleLoader__.load({
       '.ov8 .ov8-stuck-cap { font-family:var(--v9-mono); letter-spacing:.8px; color:var(--tc); }',
       '.ov8 .ov8-stuck-text { color:var(--ov8-text); }',
       '.ov8 .ov8-room-decide { border-radius:3px; border:1px solid rgba(178,107,255,.4); background:rgba(178,107,255,.08); }',
-      '.ov8 .orch-modal-backdrop { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:24px 12px; overflow:auto; background:rgba(2,4,10,.74); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); z-index:70; }',
+      '.ov8 .orch-modal-backdrop { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:24px 12px; overflow:auto; overscroll-behavior:contain; background:rgba(2,4,10,.74); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); z-index:70; }',
       '.ov8 .orch-modal { position:relative; box-sizing:border-box; width:100%; max-width:620px; max-height:calc(100vh - 48px); max-height:calc(100dvh - 48px); overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; margin:0; padding:18px 20px; background:linear-gradient(170deg, rgba(12,24,48,.98), rgba(5,10,22,.99)); color:var(--ov8-text); border:1px solid rgba(34,211,238,.45); border-radius:3px; clip-path:polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px); box-shadow:0 0 0 1px rgba(34,211,238,.14), 0 24px 70px rgba(0,0,0,.7), 0 0 44px rgba(34,211,238,.18); }',
       '.ov8 .orch-modal-title { margin:0 0 12px; font-size:17px; font-family:var(--v9-mono); letter-spacing:1px; color:#eafcff; }',
       '.ov8 .orch-input, .ov8 input.orch-input, .ov8 textarea.orch-input, .ov8 select.orch-input { background:rgba(4,10,22,.85) !important; border:1px solid rgba(34,211,238,.28) !important; color:#e2f6ff !important; border-radius:3px; font-family:var(--v9-mono); font-size:12px; }',
@@ -1539,7 +1542,7 @@ window.__ModuleLoader__.load({
         try { window.addEventListener('keydown', onKey) } catch { /* 无事件环境 */ }
         return () => { try { window.removeEventListener('keydown', onKey) } catch { /* 忽略 */ } }
       }, [roomId, modal])
-      if (admin) return h('div', { className: 'orch-overlay', 'data-orch': 'admin' }, h(Page, { onBack: () => setAdmin(false) }))
+      if (admin) return h('div', { className: 'orch-overlay', 'data-orch': 'admin' }, h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS), h(Page, { onBack: () => setAdmin(false) }))
       const st = snap.state
       const run = async (fn) => { if (busy) return; setBusy(true); publish({ error: '' }); try { await fn() } catch (e) { publish({ error: e && e.message || String(e) }) } finally { setBusy(false) } }
       const flash = (msg, sessionId) => { setNotice({ text: msg || '', sessionId: sessionId || null }); try { setTimeout(() => setNotice(null), 15000) } catch { /* 忽略 */ } }
