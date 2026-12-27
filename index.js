@@ -63,7 +63,7 @@ function ensureDefaultSpecialtyForRole(s, role, at) {
   return sp
 }
 function freshState() {
-  const s = { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), specialties: {}, roleProposals: [], workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, userQuestions: {}, entities: entityBase.freshEntities() }
+  const s = { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), specialties: {}, roleProposals: [], workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, userQuestions: {}, archivedLeads: {}, archivedLeadOverrides: {}, entities: entityBase.freshEntities() }
   for (const r of Object.values(s.roles)) { if (!Number(r.version)) r.version = 1; if (!Array.isArray(r.versions)) r.versions = [{ version: r.version, label: r.label, name: r.name, instructions: r.instructions || '', at: now(), by: 'system' }]; ensureDefaultSpecialtyForRole(s, r, now()) }
   return s
 }
@@ -164,6 +164,18 @@ function normalize(raw) {
     for (const p of Object.values(s.projects)) { entityBase.ensureProject(s.entities, p.id, { title: p.title || p.id, createdAt: p.createdAt, updatedAt: p.updatedAt }) }
     for (const sp of Object.values(s.specialties)) { entityBase.ensureSpecialty(s.entities, sp.id, { roleRef: sp.roleRef, title: specialtyTitle(sp), createdAt: sp.createdAt, updatedAt: sp.updatedAt }) }
   }
+  // v8：归档负责人登记表 + 插件恢复覆盖标记。底层项目/任务/会话数据全部保留，只做显示层隐藏与状态收敛。
+  if (!s.archivedLeads || typeof s.archivedLeads !== 'object' || Array.isArray(s.archivedLeads)) s.archivedLeads = {}
+  for (const [id, r] of Object.entries(s.archivedLeads)) {
+    if (!r || typeof r !== 'object') { delete s.archivedLeads[id]; continue }
+    if (!Array.isArray(r.projectIds)) r.projectIds = []
+    if (!Array.isArray(r.cancelledTaskIds)) r.cancelledTaskIds = []
+    if (!Array.isArray(r.pausedProjectIds)) r.pausedProjectIds = []
+    if (!r.archivedAt) r.archivedAt = now()
+    if (r.reason !== 'native' && r.reason !== 'plugin') r.reason = 'plugin'
+    r.nativeArchived = !!r.nativeArchived
+  }
+  if (!s.archivedLeadOverrides || typeof s.archivedLeadOverrides !== 'object' || Array.isArray(s.archivedLeadOverrides)) s.archivedLeadOverrides = {}
   s.version = STATE_VERSION
   return s
 }
@@ -302,15 +314,15 @@ export const LEAD_STATE_LABELS = { awaiting_user: '等你决定', working: '处�
 const EXPERT_STATE_ORDER = ['lost', 'interrupted', 'blocked', 'needs_report', 'submitted', 'running', 'waiting', 'queued', 'idle']
 export function leadDisplayName(rec, roles) {
   if (!rec) return '未登记负责人'
-  const roleLabel = rec.roleLabel || (rec.roleRef && roles && roles[rec.roleRef] && (roles[rec.roleRef].label || roles[rec.roleRef].name)) || '总控'
-  let name = String(rec.name || '').replace(/^〔[^〕]*〕\s*/u, '').trim()
-  for (let i = 0; i < 4; i++) {
-    const before = name
-    name = name.replace(/^总控[\s:：·\-—]+/u, '').replace(/^负责人[\s:：·\-—]+/u, '').trim()
-    if (roleLabel && name.startsWith(roleLabel)) name = name.slice(roleLabel.length).replace(/^[\s:：·\-—]+/u, '').trim()
-    if (name === before) break
+  // v1.0：显示名 = DSH 原生会话标题（reconcileNative 已把 header.title 同步进 rec.name）。
+  // 只剥掉历史自动命名残留的单个〔角色〕前缀；不拼接、不追加角色名或 UUID。
+  let name = String(rec.name || '').trim().replace(/^〔[^〕]*〕\s*/u, '').trim()
+  const id = String(rec.id || '')
+  if (!name || name === id || /^session-[0-9a-z-]+$/i.test(name)) {
+    const parts = id.replace(/^session-/i, '').split('-').filter(Boolean)
+    const tail = parts.length ? parts[parts.length - 1] : id.replace(/^session-/i, '')
+    name = '负责人·' + tail.slice(-4)
   }
-  if (!name) name = '负责人 ' + String(rec.id || '').slice(0, 8)
   return name
 }
 export function deriveLeads(input = {}) {
@@ -1059,14 +1071,181 @@ export function apply(ctx, config = {}) {
     audit('session-retired', rec.id + ' ' + rec.name)
     save()
   }
+  // ===== v1.0 负责人归档级联 / 恢复 =====
+  function leadOwnedProjects(id) {
+    return Object.values(state.projects).filter((p) => p && p.ownerSessionId === id)
+  }
+  function archiveLeadCascade(id, reason, opts = {}) {
+    if (!state.archivedLeads || typeof state.archivedLeads !== 'object') state.archivedLeads = {}
+    if (!state.archivedLeadOverrides || typeof state.archivedLeadOverrides !== 'object') state.archivedLeadOverrides = {}
+    const rec = state.sessions[id] || null
+    const existing = state.archivedLeads[id] || null
+    const at = now()
+    const projects = leadOwnedProjects(id)
+    const cancelled = []; const paused = []
+    for (const p of projects) {
+      for (const t of Object.values(state.tasks)) {
+        if (!t || t.projectId !== p.id) continue
+        if (['completed', 'cancelled', 'failed'].includes(t.status)) continue
+        const prev = t.status
+        try { clearSubmission(t) } catch { /* optional */ }
+        t.status = 'cancelled'; t.cancelledAt = at; t.cancelReason = '负责人已归档，任务自动取消'; t.cancelledByLeadArchive = true
+        t.queueReason = undefined; t.lostBlocked = undefined; t.updatedAt = at
+        cancelled.push(t.id)
+        audit('task-cancelled-lead-archive', t.id + ' project=' + p.id + ' from=' + prev)
+        if (t.sessionId) {
+          try { const live = ctx.agents.get(t.sessionId); if (live && live.status === 'running' && typeof live.cancel === 'function') live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent on lead archive failed', t.sessionId, e && e.message || String(e)) }
+        }
+      }
+      if (!TERMINAL_PROJECT.includes(p.status)) {
+        if (p.status !== 'paused') { p.pausedFromStatus = p.status; p.status = 'paused'; paused.push(p.id) }
+        p.pausedByLeadArchive = true; p.updatedAt = at
+      }
+    }
+    state.archivedLeads[id] = Object.assign({}, existing || {}, {
+      id, name: rec ? (rec.name || (existing && existing.name) || '') : ((existing && existing.name) || ''),
+      archivedAt: (existing && existing.archivedAt) || at,
+      reason: (existing && existing.reason) || reason,
+      nativeArchived: opts.nativeArchived !== undefined ? !!opts.nativeArchived : !!(existing && existing.nativeArchived),
+      projectIds: Array.from(new Set([...((existing && existing.projectIds) || []), ...projects.map((p) => p.id)])),
+      cancelledTaskIds: Array.from(new Set([...((existing && existing.cancelledTaskIds) || []), ...cancelled])),
+      pausedProjectIds: Array.from(new Set([...((existing && existing.pausedProjectIds) || []), ...paused, ...projects.filter((p) => p.pausedByLeadArchive && p.status === 'paused').map((p) => p.id)])),
+      updatedAt: at,
+    })
+    delete state.archivedLeadOverrides[id]
+    if (rec) { rec.archivedAt = state.archivedLeads[id].archivedAt; rec.archivedBy = state.archivedLeads[id].reason; rec.updatedAt = at }
+    if (!existing) audit('lead-archived', id + ' ' + (rec ? rec.name : '') + ' reason=' + state.archivedLeads[id].reason + ' paused=' + paused.length + ' cancelled=' + cancelled.length)
+    return { record: state.archivedLeads[id], cancelled, paused, alreadyArchived: !!existing }
+  }
+  function restoreLeadCascade(id, opts = {}) {
+    const rec = state.archivedLeads && state.archivedLeads[id]
+    if (!rec) return null
+    delete state.archivedLeads[id]
+    const at = now()
+    const srec = state.sessions[id]
+    if (srec) {
+      srec.archivedAt = undefined; srec.archivedBy = undefined; srec.updatedAt = at
+      if (!opts.nativeArchivedStill && srec.lost && srec.lostReason === 'session-archived') { srec.lost = false; srec.lostAt = undefined; srec.lostReason = undefined; srec.restoredAt = at }
+    }
+    for (const pid of (rec.projectIds || [])) { const p = state.projects[pid]; if (p) { p.leadArchived = false; p.pausedByLeadArchive = true; p.updatedAt = at } }
+    if (opts.nativeArchivedStill) {
+      if (!state.archivedLeadOverrides || typeof state.archivedLeadOverrides !== 'object') state.archivedLeadOverrides = {}
+      state.archivedLeadOverrides[id] = { at, note: '插件已恢复显示；原生会话仍处于归档状态' }
+    }
+    audit('lead-restored', id + ' via=' + (opts.via || 'user') + (opts.nativeArchivedStill ? ' native-still-archived' : ''))
+    return rec
+  }
+  async function renameLeadAction(body) {
+    const id = String(body.leadId || body.sessionId || '')
+    if (!id) throw new Error('缺少负责人 ID')
+    const rec = state.sessions[id]
+    if (!rec) throw new Error('负责人不在编排台账中')
+    if (rec.kind !== 'coordinator' && !leadOwnedProjects(id).length) throw new Error('该会话不是负责人')
+    if (rec.kind === 'retired' || rec.kind === 'legacy') throw new Error('已退役/未纳管的负责人会话不能改名')
+    if (rec.lost) throw new Error('负责人会话当前失联，无法改名：请先恢复会话后再改名')
+    if (state.archivedLeads[id]) throw new Error('负责人已归档，无法改名：请先恢复负责人')
+    const ag = ctx.agents.get(id)
+    if (!ag || !ag.session) throw new Error('负责人会话不在线，无法调用 DSH 原生改名')
+    if (!ctx.sessionTitle || typeof ctx.sessionTitle.rename !== 'function') throw new Error('当前 DSH 环境不支持原生会话改名')
+    const name = text(body.name, 80)
+    await ctx.sessionTitle.rename(ag.session, name)
+    rec.name = name; rec.updatedAt = now()
+    try { const p = state.entities && state.entities.sessions && state.entities.sessions[id]; if (p) { p.title = name; p.updatedAt = now() } } catch { /* absent */ }
+    save(); audit('lead-renamed', id + ' → ' + name)
+    const pub = getPublicState()
+    pub.data.lead = { id, name, displayName: leadDisplayName(rec, state.roles) }
+    return pub
+  }
+  async function archiveLeadAction(body) {
+    const id = String(body.leadId || body.sessionId || '')
+    if (!id) throw new Error('缺少负责人 ID')
+    const rec = state.sessions[id]
+    if (!rec && !leadOwnedProjects(id).length) throw new Error('找不到这个负责人')
+    if (state.archivedLeads[id]) {
+      const pub = getPublicState()
+      pub.data.archive = { leadId: id, archived: true, alreadyArchived: true, nativeArchived: !!state.archivedLeads[id].nativeArchived, cancelledTasks: [], pausedProjects: [] }
+      return pub
+    }
+    let nativeOk = false; let nativeError = ''
+    if (archivedSessionIds().includes(id)) nativeOk = true
+    else {
+      try {
+        const reg = registry()
+        if (reg && typeof reg.archiveSession === 'function') { await reg.archiveSession(id, { stopActivity: true }); nativeOk = true }
+        else nativeError = '当前 DSH 环境未提供原生归档接口'
+      } catch (e) { nativeError = e && e.message || String(e) }
+    }
+    const out = archiveLeadCascade(id, nativeOk ? 'native' : 'plugin', { nativeArchived: nativeOk })
+    save()
+    const pub = getPublicState()
+    pub.data.archive = { leadId: id, archived: true, alreadyArchived: false, nativeArchived: nativeOk, nativeError: nativeError || null, cancelledTasks: out.cancelled, pausedProjects: out.paused, note: nativeOk ? '已同时在 DSH 中原生归档该会话' : '已由插件隐藏该负责人（原生归档未执行：' + (nativeError || '当前环境不支持') + '）' }
+    return pub
+  }
+  async function restoreLeadAction(body) {
+    const id = String(body.leadId || body.sessionId || '')
+    if (!id) throw new Error('缺少负责人 ID')
+    const record = state.archivedLeads[id]
+    if (!record) {
+      const pub = getPublicState()
+      pub.data.restore = { leadId: id, restored: false, alreadyActive: true, note: '该负责人当前未处于归档状态' }
+      return pub
+    }
+    let nativeUnarchived = false; let nativeNote = ''
+    const stillNative = archivedSessionIds().includes(id)
+    if (stillNative) {
+      const reg = registry()
+      if (reg && typeof reg.unarchiveSession === 'function') {
+        try { await reg.unarchiveSession(id); nativeUnarchived = !archivedSessionIds().includes(id) } catch (e) { nativeNote = e && e.message || String(e) }
+      } else nativeNote = '当前 DSH 环境未提供原生解归档接口'
+    } else nativeUnarchived = true
+    const stillArchived = stillNative && !nativeUnarchived
+    restoreLeadCascade(id, { via: 'user', nativeArchivedStill: stillArchived })
+    save()
+    const pub = getPublicState()
+    pub.data.restore = {
+      leadId: id, restored: true, alreadyActive: false,
+      nativeUnarchived: stillNative ? nativeUnarchived : true, nativeStillArchived: stillArchived,
+      note: stillArchived
+        ? '已由插件恢复显示；原生会话仍处于归档状态（' + (nativeNote || '未能同步解归档') + '），DSH 侧栏可能仍隐藏该会话。项目保持暂停/待确认，已取消任务不会自动重跑。'
+        : '已恢复显示（已同步 DSH 原生解归档）。项目保持暂停/待确认状态，已取消任务不会自动重跑，请在项目里明确继续或重派。',
+    }
+    return pub
+  }
   function archivedSessionIds() {
     try { const r = registry(); const a = r && r.archivedSessionIds; return Array.isArray(a) ? a.map(String) : [] } catch { return [] }
   }
   // v0.5: native lifecycle reconciliation. A managed session/workspace archived or removed natively is
   // marked lost at once and its posts/tasks are isolated (no auto wake/resume/reuse). A native rename is
   // mirrored into the display name only — never into role/permission fields.
-  function reconcileNative() {
+  // v1.0：只做负责人归档/解归档对账（不碰 general lost 判定），summary 读路径也安全调用。
+  function reconcileArchivedLeads() {
     let touched = false
+    const archived = new Set(archivedSessionIds())
+    if (state.archivedLeadOverrides) for (const oid of Object.keys(state.archivedLeadOverrides)) {
+      if (!archived.has(oid)) {
+        delete state.archivedLeadOverrides[oid]; touched = true
+        const orec = state.sessions[oid]
+        if (orec && orec.lost && orec.lostReason === 'session-archived' && !state.archivedLeads[oid]) { orec.lost = false; orec.lostAt = undefined; orec.lostReason = undefined; orec.restoredAt = now(); orec.updatedAt = now(); audit('session-restored', oid + ' ' + orec.name + ' native-unarchived') }
+      }
+    }
+    for (const rec of Object.values(state.sessions)) {
+      if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') continue
+      const isLeadNode = rec.kind === 'coordinator' || leadOwnedProjects(rec.id).length > 0
+      if (!isLeadNode) continue
+      const recArch = state.archivedLeads[rec.id]
+      const override = state.archivedLeadOverrides && state.archivedLeadOverrides[rec.id]
+      if (archived.has(rec.id) && !recArch && !override) {
+        archiveLeadCascade(rec.id, 'native', { nativeArchived: true }); touched = true
+      } else if (recArch && recArch.nativeArchived === true && !archived.has(rec.id)) {
+        restoreLeadCascade(rec.id, { via: 'native-sync' }); touched = true
+      }
+      if (archived.has(rec.id) && !rec.lost) { rec.lost = true; rec.lostAt = now(); rec.lostReason = 'session-archived'; rec.updatedAt = now(); touched = true }
+    }
+    if (touched) save()
+    return touched
+  }
+  function reconcileNative() {
+    let touched = reconcileArchivedLeads()
     const archived = new Set(archivedSessionIds())
     for (const rec of Object.values(state.sessions)) {
       if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') continue
@@ -2991,6 +3170,7 @@ export function apply(ctx, config = {}) {
     const mainId = state.mainWorkspaceId
     for (const rec of Object.values(state.sessions)) {
       if (!rec || rec.kind !== 'coordinator' || rec.lost || rec.retiredAt) continue
+      if (state.archivedLeads && state.archivedLeads[rec.id]) continue
       if (mainId && rec.workspaceId !== mainId) continue
       let awaiting = 0, attention = 0
       const taskRefs = []; const projectIds = new Set()
@@ -3026,12 +3206,15 @@ export function apply(ctx, config = {}) {
   }
   // Lightweight summary for frequent UI polling (never the full task/inbox/audit/entity state).
   function getSummary() {
+    try { reconcileArchivedLeads() } catch (e) { warn('summary reconcile failed', e && e.message || String(e)) }
     try { refreshLeadWait() } catch (e) { warn('leadWait failed', e && e.message || String(e)) }
+    const archivedMap = state.archivedLeads || {}
+    const isHiddenProject = (p) => !!(p && p.ownerSessionId && archivedMap[p.ownerSessionId])
     const tasks = Object.values(state.tasks)
     const statusCounts = {}
     for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
     const sessions = {}
-    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id], kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
     const workspaces = {}
     for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked }
     const projects = {}
@@ -3044,18 +3227,46 @@ export function apply(ctx, config = {}) {
     for (const p of Object.values(state.projects)) {
       const rec = recentByProject[p.id]
       const signal = deriveProjectSignal(p, tasks, sessions, state.roles, Object.values(state.userQuestions), state.roleProposals)
-      projects[p.id] = Object.assign(projectSummary(p), { recent: rec ? { title: String(rec.title || '').slice(0, 120), status: rec.status, lastProgress: String(rec.lastProgress || rec.blocker || rec.error || '').slice(0, 200), updatedAt: rec.updatedAt || null, assigneeName: rec.assigneeName || null } : null }, signal)
+      const hidden = isHiddenProject(p)
+      projects[p.id] = Object.assign(projectSummary(p), { recent: rec ? { title: String(rec.title || '').slice(0, 120), status: rec.status, lastProgress: String(rec.lastProgress || rec.blocker || rec.error || '').slice(0, 200), updatedAt: rec.updatedAt || null, assigneeName: rec.assigneeName || null } : null }, signal, Object.assign({ pausedByLeadArchive: !!p.pausedByLeadArchive, hidden: false }, hidden ? { hidden: true, hiddenReason: 'lead-archived' } : {}))
     }
     const specialtiesOut = Object.fromEntries(Object.values(state.specialties).map((sp) => [sp.id, specialtySummary(sp)]))
-    let leads = []
-    try { leads = deriveLeads({ sessions, projects, tasks, roles: state.roles, specialties: specialtiesOut, workspaces, entities: state.entities, mainWorkspaceId: state.mainWorkspaceId }) } catch (e) { warn('deriveLeads failed', e && e.message || String(e)) }
-    const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status)).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
+    let allLeads = []
+    try { allLeads = deriveLeads({ sessions, projects, tasks, roles: state.roles, specialties: specialtiesOut, workspaces, entities: state.entities, mainWorkspaceId: state.mainWorkspaceId }) } catch (e) { warn('deriveLeads failed', e && e.message || String(e)) }
+    // v1.0：主界面只显示有效负责人（非归档且至少有 1 个项目）。空壳负责人（0 项目）与归档负责人默认隐藏；有项目的失联/异常负责人保留。
+    const leads = []
+    const hiddenLeads = []
+    for (const l of allLeads) {
+      if (archivedMap[l.id]) continue
+      const pc = (l.counts && l.counts.projects) || 0
+      if (pc <= 0) { hiddenLeads.push({ id: l.id, name: l.name, reason: 'empty', reasonLabel: '空壳负责人（0 个项目）', lost: !!l.lost, lostReason: l.lostReason || null, state: l.state, workspaceId: l.workspaceId || null }); continue }
+      leads.push(l)
+    }
+    const archivedLeads = Object.entries(archivedMap).map(([id, r]) => {
+      const d = allLeads.find((l) => l.id === id) || null
+      const srec = state.sessions[id] || null
+      const name = d ? d.name : leadDisplayName(srec || { id, name: r.name }, state.roles)
+      const projs = (r.projectIds || []).map((pid) => state.projects[pid]).filter(Boolean)
+      return {
+        id, name, archivedAt: r.archivedAt || null, updatedAt: r.updatedAt || null,
+        reason: r.reason || 'plugin', reasonLabel: r.reason === 'native' ? 'DSH 原生归档' : '插件归档',
+        nativeArchived: !!r.nativeArchived,
+        projectIds: projs.map((p) => p.id), projectCount: projs.length,
+        projects: projs.map((p) => ({ id: p.id, title: p.title || p.id, status: p.status, pausedByLeadArchive: !!p.pausedByLeadArchive })),
+        cancelledTaskCount: (r.cancelledTaskIds || []).length,
+        restorable: true, state: d ? d.state : null, lost: !!(srec && srec.lost), lostReason: (srec && srec.lostReason) || null,
+        workspaceId: (srec && srec.workspaceId) || (d && d.workspaceId) || null,
+      }
+    }).sort((a, b) => String(b.archivedAt || '').localeCompare(String(a.archivedAt || '')))
+    const visibleProjectIds = new Set(Object.values(state.projects).filter((p) => !isHiddenProject(p)).map((p) => p.id))
+    const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status) && (!t.projectId || visibleProjectIds.has(t.projectId))).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
+    const openQuestions = Object.values(state.userQuestions).filter((q) => q.status === 'open' && (!q.projectId || visibleProjectIds.has(q.projectId)))
     return { ok: true, data: {
       version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
       config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
       workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
-      specialties: specialtiesOut, leads, roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
-      leadWait: clone(state.leadWait), userQuestions: clone(Object.values(state.userQuestions).filter((q) => q.status === 'open')), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
+      specialties: specialtiesOut, leads, hiddenLeads, archivedLeads, roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
+      leadWait: clone(state.leadWait), userQuestions: clone(openQuestions), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
     } }
   }
   function getPublicState() {
@@ -3116,6 +3327,9 @@ export function apply(ctx, config = {}) {
     if (action === 'clearMain') { clearMain('user', { confirm: body.confirm === true }); return getPublicState() }
     if (action === 'restoreSession') { await restoreSession(String(body.sessionId || '')); return getPublicState() }
     if (action === 'retireSession') { retireSession(String(body.sessionId || '')); return getPublicState() }
+    if (action === 'renameLead') { return renameLeadAction(body) }
+    if (action === 'archiveLead') { return archiveLeadAction(body) }
+    if (action === 'restoreLead') { return restoreLeadAction(body) }
     if (action === 'requireReview') { await manage('user', { action: 'requireReview', taskId: body.taskId }); return getPublicState() }
     reconcileNative()
     syncNativeEntities()

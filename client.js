@@ -619,6 +619,29 @@ window.__ModuleLoader__.load({
         }))
     }
 
+    // v1.0.0 高级管理 · 已归档负责人（隐藏/归档原因 + 恢复）
+    function ArchivesPanel(props) {
+      const { st, run, busy } = props
+      const list = Array.isArray(st && st.archivedLeads) ? st.archivedLeads : []
+      if (!list.length) return null
+      const reasonText = (a) => {
+        if (a.reason === 'empty') return '空壳负责人（名下无项目）'
+        const base = a.reasonLabel || (a.reason === 'native' ? 'DSH 原生归档' : '插件归档')
+        return base + (!a.nativeArchived && a.reason === 'plugin' ? '（已隐藏）' : '')
+      }
+      return h('div', { className: 'ov10-archives', 'data-orch': 'archived-leads' },
+        h('h3', { className: 'ov10-archives-title' }, '已归档负责人（' + String(list.length) + '）'),
+        h('div', { className: 'ov10-archives-sub' }, '归档或隐藏的负责人不在首页、负责人列表、全部项目与 KPI 中显示；底层数据完整保留。恢复后其项目回到列表（保持暂停/待确认状态，不自动重跑任务），已取消任务不会复活。'),
+        list.map((a) => h('div', { key: a.id, className: 'ov10-archive-row', 'data-orch': 'archived-lead', 'data-orch-lead': a.id },
+          h('div', { className: 'ov10-archive-info' },
+            h('span', { className: 'ov10-archive-name' }, a.name || '负责人'),
+            h('span', { className: 'ov10-archive-meta' }, reasonText(a) + ' · 项目 ' + String(a.projectCount !== undefined ? a.projectCount : (Array.isArray(a.projectIds) ? a.projectIds.length : 0)) + ' · 已取消任务 ' + String(a.cancelledTaskCount || 0) + ' · 归档于 ' + fmt(a.archivedAt)),
+            a.lost ? h('span', { className: 'ov10-archive-meta' }, '会话失联' + (a.lostReason ? '：' + a.lostReason : '')) : null,
+            a.nativeArchived ? h('span', { className: 'ov10-archive-meta' }, 'DSH 原生会话已归档') : null),
+          h('div', { className: 'ov10-arch-actions' },
+            h('button', { type: 'button', className: 'orch-btn small primary', disabled: busy, 'data-orch': 'restore-lead', onClick: () => run(async () => { await act('restoreLead', { leadId: a.id }); await refresh() }) }, '恢复负责人')))))
+    }
+
     function Page(props) {
       const [snap, setSnap] = useState(snapshot)
       const [tab, setTab] = useState('overview')
@@ -645,6 +668,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'orch-card orch-hero' }, h('div', { className: 'orch-hero-top' }, h('div', null, h('div', { className: 'orch-kicker' }, 'PRIMARY WORKSPACE'), h('h2', { className: 'orch-hero-name' }, active ? active.title : (st.workspaces[st.mainWorkspaceId] || {}).name || st.mainWorkspaceId), h('div', { className: 'orch-path' }, active ? active.path : '')), h('div', { className: 'orch-row' }, chip('★ 唯一主工作区', 'blue'), chip('新建会话 → 总控', 'purple'), chip('仅协调工具', 'gray')))),
           h(RoleProposalPanel, { st, run, busy }),
           h(LeadWaitPanel, { st, selectProjectTasks, openSession }),
+          h(ArchivesPanel, { st, run, busy }),
           h('div', { className: 'orch-stats' }, [['执行中', count('running'), '#9bc0ff'], ['排队', count('queued'), '#aeb8c9'], ['待确认', count('blocked') + count('interrupted'), '#f3c879'], ['已完成', count('completed'), '#81dcad'], ['未读通知', unread, '#c5b3ff']].map((s) => h('div', { key: s[0], className: 'orch-stat' }, h('div', { className: 'orch-stat-n', style: { color: s[2] } }, s[1]), h('div', { className: 'orch-stat-l' }, s[0])))),
           h('div', { className: 'orch-tabs' }, tabs.map((t) => h('button', { key: t[0], className: 'orch-tab ' + (tab === t[0] ? 'active' : ''), onClick: () => setTab(t[0]) }, t[1]))),
           tab === 'overview' ? h(Overview, { st, selectTask, setTab, run, busy }) : null,
@@ -1107,6 +1131,151 @@ window.__ModuleLoader__.load({
       '@media (max-width: 860px) { .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:1fr; } }',
       '.ov9-lead-id { min-width:0; flex:1 1 auto; } .ov9-lead-card, .ov9-expert { min-width:0; max-width:100%; } .ov9-lead-top { flex-wrap:wrap; row-gap:6px; }',
       '.ov8 .ov8-room .ov8-pill { white-space:normal; max-width:100%; height:auto; overflow-wrap:anywhere; text-align:left; } .ov8 .ov8-room .ov8-row { flex-wrap:wrap; min-width:0; } .ov8 .ov8-room-inner { max-width:100%; min-width:0; }',
+      // v1.0.0 clean HUD patch applied
+      "/* ===== v1.0 clean cyber HUD layer ===== */",
+      ".ov8 { --v10-line:rgba(148,163,184,.14); --v10-line-2:rgba(148,163,184,.08); --v10-panel:rgba(13,21,38,.72); --v10-text:#e8f0fb; --v10-text-2:#a9b8cf; --v10-muted:#7184a0; --ov8-bg:#060912; background:#060912 !important; color:var(--v10-text); }",
+      ".ov8::after { display:none; }",
+      ".ov8::before { background: radial-gradient(900px 520px at 10% -8%, rgba(34,211,238,.13), transparent 62%), radial-gradient(760px 480px at 96% -4%, rgba(139,92,246,.12), transparent 60%), radial-gradient(700px 460px at 50% 112%, rgba(236,72,153,.06), transparent 62%), linear-gradient(rgba(148,163,184,.035) 1px, transparent 1px) 0 0/56px 56px, linear-gradient(90deg, rgba(148,163,184,.035) 1px, transparent 1px) 0 0/56px 56px; background-size: 130% 130%, 130% 130%, 130% 130%, 56px 56px, 56px 56px; animation: ov10-aurora 28s ease-in-out infinite alternate; }",
+      "@keyframes ov10-aurora { from { background-position: 0% 0%, 100% 0%, 50% 100%, 0 0, 0 0; } to { background-position: 14% 8%, 86% 6%, 44% 92%, 22px 28px, 28px 22px; } }",
+      "@keyframes ov10-rise { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }",
+      "@keyframes ov10-breathe { 0%,100% { opacity:1; } 50% { opacity:.38; } }",
+      "@keyframes ov10-flow { 0% { background-position:0% 50%; } 100% { background-position:200% 50%; } }",
+      "@keyframes ov10-popnum { from { opacity:.25; transform:translateY(-2px); } to { opacity:1; transform:translateY(0); } }",
+      ".ov8 .ov8-wrap { max-width:1180px; padding:40px 32px 84px; overflow-x:clip; }",
+      ".ov8 .ov8-head { align-items:center; border-bottom:0; padding-bottom:0; margin-bottom:26px; }",
+      ".ov8 .ov8-logo { width:40px; height:40px; border-radius:12px; clip-path:none; color:#9feaf7; background:linear-gradient(150deg, rgba(34,211,238,.16), rgba(139,92,246,.12)); border:1px solid rgba(34,211,238,.28); box-shadow:0 6px 20px rgba(34,211,238,.10); }",
+      ".ov8 .ov8-title { font-family:var(--v9-sans); font-size:27px; font-weight:620; letter-spacing:.4px; background-image:linear-gradient(92deg,#f2f8ff 0%,#b7ecf7 55%,#c9b8ff 100%); filter:none; }",
+      ".ov8 .ov8-title:after { content:none; }",
+      ".ov8 .ov8-sub { font-family:var(--v9-sans); margin-top:5px; font-size:12.5px; letter-spacing:.2px; color:var(--v10-muted); }",
+      ".ov8 .ov8-head-actions { gap:8px; }",
+      ".ov8 .ov8-btn { height:34px; padding:0 14px; border-radius:10px; border:1px solid rgba(148,163,184,.18); background:rgba(148,163,184,.06); color:#d7e4f5; font-family:var(--v9-sans); font-size:12.5px; letter-spacing:0; font-weight:500; clip-path:none; transition:background .22s ease, border-color .22s ease, box-shadow .22s ease, transform .22s ease, color .22s ease; }",
+      ".ov8 .ov8-btn:hover:not(:disabled) { background:rgba(34,211,238,.10); border-color:rgba(34,211,238,.42); color:#eefcff; box-shadow:0 0 0 1px rgba(34,211,238,.08), 0 6px 18px rgba(34,211,238,.08); transform:translateY(-1px); }",
+      ".ov8 .ov8-btn:focus-visible, .ov8 .ov9-tab:focus-visible, .ov8 .ov10-info:focus-visible, .ov8 .ov9-linkbtn:focus-visible, .ov8 .ov10-lead:focus-visible { outline:2px solid rgba(34,211,238,.75); outline-offset:2px; }",
+      ".ov8 .ov8-btn.primary { border-color:rgba(34,211,238,.5); background:linear-gradient(120deg, rgba(34,211,238,.86), rgba(99,102,241,.82)); color:#03131c; font-weight:650; box-shadow:0 6px 20px rgba(34,211,238,.16); }",
+      ".ov8 .ov8-btn.cta { height:36px; padding:0 16px; border-radius:11px; border:1px solid rgba(34,211,238,.42); background:linear-gradient(120deg, rgba(34,211,238,.16), rgba(139,92,246,.16)); color:#e6fbff; font-weight:600; font-size:13px; box-shadow:none; }",
+      ".ov8 .ov8-btn.cta:hover:not(:disabled) { background:linear-gradient(120deg, rgba(34,211,238,.26), rgba(139,92,246,.24)); border-color:rgba(34,211,238,.7); box-shadow:0 8px 24px rgba(34,211,238,.14); }",
+      ".ov8 .ov8-btn.small { height:28px; padding:0 10px; font-size:11.5px; border-radius:8px; }",
+      ".ov8 .ov8-btn.ghost { background:transparent; border-color:rgba(148,163,184,.14); color:var(--v10-text-2); }",
+      ".ov8 .ov8-btn.danger { border-color:rgba(255,110,130,.4); background:rgba(255,110,130,.08); color:#ffc4ce; }",
+      ".ov8 .ov9-viewtabs { display:inline-flex; gap:4px; padding:4px; margin:0 0 24px; border:1px solid rgba(148,163,184,.12); background:rgba(9,14,26,.6); border-radius:12px; clip-path:none; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }",
+      ".ov8 .ov9-tab { height:32px; padding:0 15px; gap:8px; border:0; border-radius:8px; background:transparent; color:var(--v10-text-2); font-family:var(--v9-sans); font-size:12.5px; letter-spacing:0; transition:background .22s ease, color .22s ease; }",
+      ".ov8 .ov9-tab:hover { background:rgba(148,163,184,.08); color:#eef7ff; }",
+      ".ov8 .ov9-tab.active, .ov8 .ov9-tab.active:nth-child(2) { background:linear-gradient(120deg, rgba(34,211,238,.16), rgba(139,92,246,.16)); color:#eafcff; box-shadow:inset 0 0 0 1px rgba(34,211,238,.28); font-weight:600; }",
+      ".ov8 .ov9-tab-count { border:0; padding:0 6px; min-width:20px; border-radius:99px; background:rgba(148,163,184,.12); font-size:10.5px; opacity:.9; }",
+      ".ov8 .ov8-section { margin-top:6px; }",
+      ".ov8 .ov8-sec-head { margin-bottom:16px; }",
+      ".ov8 .ov8-sec-title { font-family:var(--v9-sans); font-size:15px; font-weight:600; letter-spacing:.2px; color:#eef6ff; }",
+      ".ov8 .ov8-sec-title:before { display:none; }",
+      ".ov8 .ov8-sec-count { font-family:var(--v9-sans); font-size:11.5px; letter-spacing:0; color:var(--v10-muted); border:0; background:transparent; padding:0; }",
+      ".ov8 .ov8-foot { margin-top:16px; }",
+      ".ov8 .ov10-lead-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 430px)); justify-content:center; gap:18px; align-items:start; }",
+      ".ov8 .ov10-lead { position:relative; display:flex; flex-direction:column; gap:14px; padding:18px 18px 14px; border-radius:18px; background:linear-gradient(165deg, rgba(19,29,52,.80), rgba(9,14,27,.76)); border:1px solid rgba(148,163,184,.13); box-shadow:0 14px 34px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.035); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); cursor:pointer; transition:transform .3s cubic-bezier(.2,.7,.2,1), border-color .3s ease, box-shadow .3s ease; animation:ov10-rise .6s cubic-bezier(.2,.7,.2,1) both; clip-path:none; }",
+      ".ov8 .ov10-lead:hover, .ov8 .ov10-lead:focus-visible { transform:translateY(-3px); border-color:rgba(34,211,238,.36); box-shadow:0 20px 46px rgba(0,0,0,.38), 0 0 0 1px rgba(34,211,238,.12), 0 10px 34px rgba(34,211,238,.10); }",
+      ".ov8 .ov10-lead::after { content:\"\"; position:absolute; left:14px; right:14px; top:-1px; height:1px; background:linear-gradient(90deg, transparent, rgba(34,211,238,.85), rgba(167,139,250,.75), rgba(244,114,182,.6), transparent); background-size:200% 100%; opacity:0; transition:opacity .35s ease; animation:ov10-flow 3.2s linear infinite; pointer-events:none; }",
+      ".ov8 .ov10-lead:hover::after, .ov8 .ov10-lead:focus-within::after { opacity:.95; }",
+      ".ov8 .ov10-top { display:flex; align-items:center; gap:12px; min-width:0; }",
+      ".ov8 .ov10-lead .ov8-avatar { width:38px; height:38px; flex:0 0 auto; border-radius:12px; clip-path:none; font-family:var(--v9-sans); font-weight:650; font-size:15px; border:1px solid rgba(34,211,238,.26); background:linear-gradient(145deg, rgba(34,211,238,.18), rgba(139,92,246,.14)); color:#d9f7ff; box-shadow:none; }",
+      ".ov8 .ov10-id { flex:1 1 auto; min-width:0; }",
+      ".ov8 .ov10-name { font-family:var(--v9-sans); font-size:15.5px; font-weight:620; letter-spacing:.2px; color:#f0f7ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
+      ".ov8 .ov10-dot { flex:0 0 auto; width:8px; height:8px; border-radius:50%; background:var(--tc, #8ba0c2); box-shadow:0 0 10px var(--tc, #8ba0c2); }",
+      ".ov8 .ov10-dot.is-live { animation:ov10-breathe 2.4s ease-in-out infinite; }",
+      ".ov8 .ov10-tone-cyan { --tc:#22d3ee; } .ov8 .ov10-tone-violet { --tc:#a78bfa; } .ov8 .ov10-tone-amber { --tc:#f5b556; } .ov8 .ov10-tone-red { --tc:#fb7185; } .ov8 .ov10-tone-gray { --tc:#7b8da8; } .ov8 .ov10-tone-green { --tc:#34d399; }",
+      ".ov8 .ov10-info { flex:0 0 auto; width:28px; height:28px; display:grid; place-items:center; padding:0; border-radius:9px; border:1px solid rgba(148,163,184,.16); background:rgba(148,163,184,.05); color:var(--v10-text-2); cursor:pointer; font:600 12px/1 var(--v9-sans); transition:background .2s ease, color .2s ease, border-color .2s ease; }",
+      ".ov8 .ov10-info:hover, .ov8 .ov10-info[aria-expanded=\"true\"] { background:rgba(34,211,238,.12); border-color:rgba(34,211,238,.4); color:#c9f6ff; }",
+      ".ov8 .ov10-stats { display:flex; align-items:center; gap:18px; }",
+      ".ov8 .ov10-stat { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:var(--v10-text-2); }",
+      ".ov8 .ov10-stat svg { color:var(--v10-muted); flex:0 0 auto; }",
+      ".ov8 .ov10-stat-num { font-family:var(--v9-sans); font-variant-numeric:tabular-nums; font-weight:620; font-size:14px; color:#e9f6ff; animation:ov10-popnum .32s ease; }",
+      ".ov8 .ov10-stat.is-zero { opacity:.32; }",
+      ".ov8 .ov10-foot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding-top:12px; border-top:1px solid rgba(148,163,184,.08); margin-top:auto; }",
+      ".ov8 .ov10-foot .ov8-btn { height:28px; padding:0 10px; font-size:11.5px; border-radius:8px; }",
+      ".ov8 .ov10-pop { position:absolute; top:calc(100% + 10px); left:50%; transform:translateX(-50%) translateY(-4px); width:min(340px, calc(100vw - 32px)); z-index:24; display:flex; flex-direction:column; gap:10px; padding:14px 15px; border-radius:14px; background:rgba(9,15,28,.94); border:1px solid rgba(34,211,238,.22); box-shadow:0 22px 50px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.03), 0 0 34px rgba(34,211,238,.08); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); opacity:0; visibility:hidden; pointer-events:none; transition:opacity .22s ease, transform .22s ease, visibility .22s ease; text-align:left; cursor:default; }",
+      ".ov8 .ov10-lead:hover .ov10-pop, .ov8 .ov10-lead:focus-within .ov10-pop, .ov8 .ov10-lead.is-open .ov10-pop { opacity:1; visibility:visible; pointer-events:auto; transform:translateX(-50%) translateY(0); }",
+      ".ov8 .ov10-pop-head { display:flex; align-items:center; gap:8px; justify-content:space-between; }",
+      ".ov8 .ov10-pop-title { font-size:13px; font-weight:620; color:#f0f7ff; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }",
+      ".ov8 .ov10-pop-close { display:none; width:26px; height:26px; place-items:center; padding:0; border-radius:8px; border:1px solid rgba(148,163,184,.18); background:rgba(148,163,184,.06); color:#dbe7f5; cursor:pointer; font-size:14px; line-height:1; }",
+      ".ov8 .ov10-pop-duty { font-size:12px; line-height:1.6; color:var(--v10-text-2); }",
+      ".ov8 .ov10-pop-sec { display:flex; flex-direction:column; gap:5px; padding-top:9px; border-top:1px solid rgba(148,163,184,.09); }",
+      ".ov8 .ov10-pop-cap { font-size:10.5px; letter-spacing:.6px; color:var(--v10-muted); }",
+      ".ov8 .ov10-pop-row { display:flex; align-items:center; gap:8px; font-size:12px; color:#dce9f8; min-width:0; }",
+      ".ov8 .ov10-pop-proj { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }",
+      ".ov8 .ov10-pop-state { font-size:11px; color:var(--tc, var(--v10-muted)); flex:0 0 auto; white-space:nowrap; }",
+      ".ov8 .ov10-pop-people { display:flex; flex-wrap:wrap; gap:6px; }",
+      ".ov8 .ov10-chip { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:99px; border:1px solid rgba(148,163,184,.14); background:rgba(148,163,184,.05); font-size:11px; color:#cfe0f3; }",
+      ".ov8 .ov10-chip i { width:5px; height:5px; border-radius:50%; background:var(--tc, #7b8da8); display:inline-block; flex:0 0 auto; }",
+      ".ov8 .ov10-pop-wait { font-size:12px; line-height:1.6; color:#cbd9ec; overflow-wrap:anywhere; }",
+      ".ov8 .ov10-pop-empty { font-size:11.5px; color:var(--v10-muted); }",
+      ".ov8 .ov9-detail { gap:18px; }",
+      ".ov8 .ov9-detail-head { padding:20px 20px; border-radius:18px; border:1px solid rgba(148,163,184,.13); border-top:1px solid rgba(34,211,238,.28); background:linear-gradient(165deg, rgba(19,29,52,.78), rgba(9,14,27,.74)); clip-path:none; box-shadow:0 14px 34px rgba(0,0,0,.28); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }",
+      ".ov8 .ov9-kicker { display:none; }",
+      ".ov8 .ov9-detail-name { font-family:var(--v9-sans); font-size:24px; font-weight:640; letter-spacing:.2px; color:#f2f8ff; text-shadow:none; }",
+      ".ov8 .ov9-detail-duty { border-left:0; background:rgba(148,163,184,.05); border:1px solid rgba(148,163,184,.10); border-radius:12px; padding:12px 14px; margin-top:14px; color:var(--v10-text-2); font-size:13px; }",
+      ".ov8 .ov9-detail-actions { gap:8px; margin-top:14px; }",
+      ".ov8 .ov9-kpi { border-radius:12px; border:1px solid rgba(148,163,184,.10); background:rgba(148,163,184,.04); padding:10px 12px; }",
+      ".ov8 .ov9-kpi-num { font-family:var(--v9-sans); font-size:21px; font-weight:630; text-shadow:none; color:#f0f8ff; }",
+      ".ov8 .ov9-kpi-cap { font-family:var(--v9-sans); letter-spacing:0; font-size:11px; color:var(--v10-muted); }",
+      ".ov8 .ov9-lead-role { font-family:var(--v9-sans); letter-spacing:0; color:var(--v10-muted); }",
+      ".ov8 .ov9-subtitle { font-family:var(--v9-sans); font-size:14px; font-weight:600; letter-spacing:.2px; color:#eef6ff; }",
+      ".ov8 .ov9-subtitle:before { display:none; }",
+      ".ov8 .ov9-subhint { font-family:var(--v9-sans); letter-spacing:0; color:var(--v10-muted); }",
+      ".ov8 .ov9-expert { border-radius:14px; border:1px solid rgba(148,163,184,.11); background:rgba(15,23,42,.56); clip-path:none; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }",
+      ".ov8 .ov9-expert-name, .ov8 .ov9-expert-role, .ov8 .ov9-expert-meta, .ov8 .ov9-expert-duty { font-family:var(--v9-sans); letter-spacing:0; }",
+      ".ov8 .ov9-expert-name { font-size:14px; font-weight:620; }",
+      ".ov8 .ov9-expert-duty { border-radius:10px; }",
+      ".ov8 .ov9-thread { border-radius:10px; }",
+      ".ov8 .ov8-card { border-radius:14px; clip-path:none; background:rgba(15,23,42,.56); border:1px solid rgba(148,163,184,.11); box-shadow:none; backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); }",
+      ".ov8 .ov8-card:before, .ov8 .ov8-card:after { display:none; }",
+      ".ov8 .ov8-card:hover { transform:translateY(-2px); border-color:rgba(34,211,238,.34); box-shadow:0 14px 34px rgba(0,0,0,.34); }",
+      ".ov8 .ov8-card-title { font-family:var(--v9-sans); letter-spacing:.1px; text-shadow:none; }",
+      ".ov8 .ov8-card-foot { background:transparent; border-top:1px solid rgba(148,163,184,.08); }",
+      ".ov8 .ov8-kpi { border-radius:14px; clip-path:none; background:rgba(148,163,184,.045); border:1px solid rgba(148,163,184,.10); box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }",
+      ".ov8 .ov8-kpi:before { display:none; }",
+      ".ov8 .ov8-kpi:hover, .ov8 .ov8-kpi.active { transform:translateY(-1px); box-shadow:none; border-color:rgba(34,211,238,.34); background:rgba(34,211,238,.06); }",
+      ".ov8 .ov8-kpi-value { font-family:var(--v9-sans); text-shadow:none; }",
+      ".ov8 .ov8-kpi-label { font-family:var(--v9-sans); letter-spacing:0; color:var(--v10-text-2); }",
+      ".ov8 .ov9-notice { border-radius:12px; clip-path:none; font-family:var(--v9-sans); letter-spacing:0; border-color:rgba(52,211,153,.3); background:rgba(52,211,153,.07); color:#c6f6e2; }",
+      ".ov8 .orch-input, .ov8 input.orch-input, .ov8 textarea.orch-input, .ov8 select.orch-input { border-radius:10px !important; font-family:var(--v9-sans) !important; border:1px solid rgba(148,163,184,.2) !important; background:rgba(6,10,20,.8) !important; color:#e6f1ff !important; }",
+      ".ov8 .orch-field label { font-family:var(--v9-sans) !important; letter-spacing:0; color:var(--v10-text-2) !important; }",
+      ".ov8 .orch-modal { border-radius:18px; border:1px solid rgba(148,163,184,.16); background:linear-gradient(170deg, rgba(17,26,46,.98), rgba(7,11,22,.99)); font-family:var(--v9-sans); }",
+      ".ov8 .orch-modal-title { font-family:var(--v9-sans); letter-spacing:.2px; font-weight:620; }",
+      ".ov8 .orch-muted { font-family:var(--v9-sans); }",
+      ".ov8 .ov9-option { border-radius:10px; font-family:var(--v9-sans); }",
+      ".ov8 .ov9-confirm-box { border-radius:12px; }",
+      ".ov8 .ov8-empty { border-radius:14px; font-family:var(--v9-sans); letter-spacing:0; }",
+      ".ov8 .ov9-lead-empty, .ov8 .ov9-expert-empty { font-family:var(--v9-sans); border-radius:10px; }",
+      ".ov8 .ov8-decide { border-radius:14px; clip-path:none; }",
+      ".ov8 .ov8-decide-title { font-family:var(--v9-sans); }",
+      ".ov8 .ov8-room { background:linear-gradient(175deg, rgba(12,18,34,.98), rgba(6,9,18,.99)); border-left:1px solid rgba(148,163,184,.16); box-shadow:-24px 0 60px rgba(0,0,0,.5); }",
+      ".ov8 .ov8-room-title, .ov8 .ov8-room-kicker { font-family:var(--v9-sans); text-shadow:none; letter-spacing:.3px; }",
+      ".ov8 .ov8-avatar { border-radius:10px; clip-path:none; font-family:var(--v9-sans); box-shadow:none; }",
+      ".ov8 .ov9-dot { box-shadow:none; }",
+      ".ov8 .ov10-rename { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:14px; padding:10px 12px; border-radius:12px; border:1px solid rgba(148,163,184,.12); background:rgba(148,163,184,.04); }",
+      ".ov8 .ov10-rename label { font-size:11.5px; color:var(--v10-muted); flex:0 0 auto; }",
+      ".ov8 .ov10-rename input { flex:1 1 200px; min-width:0; height:32px; padding:0 10px; border-radius:9px; border:1px solid rgba(148,163,184,.2); background:rgba(6,10,20,.8); color:#e9f4ff; font:inherit; font-size:12.5px; outline:none; }",
+      ".ov8 .ov10-rename input:focus { border-color:rgba(34,211,238,.55); box-shadow:0 0 0 2px rgba(34,211,238,.12); }",
+      ".ov8 .ov10-rename-hint { flex:1 1 100%; font-size:11.5px; color:var(--v10-muted); line-height:1.55; }",
+      ".ov8 .ov10-rename-err { flex:1 1 100%; font-size:11.5px; color:#ffb3bd; }",
+      ".ov8 .ov10-arch { margin-top:12px; padding:12px 14px; border-radius:12px; border:1px dashed rgba(251,113,133,.28); background:rgba(251,113,133,.04); display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:space-between; }",
+      ".ov8 .ov10-arch-text { flex:1 1 220px; font-size:12px; line-height:1.6; color:var(--v10-text-2); }",
+      ".ov8 .ov10-arch-actions { display:flex; flex-wrap:wrap; gap:8px; }",
+      ".ov8 .ov10-archives { margin-bottom:18px; padding:16px 18px; border-radius:16px; border:1px solid rgba(148,163,184,.14); background:rgba(13,21,38,.66); }",
+      ".ov8 .ov10-archives-title { margin:0 0 4px; font-size:14px; font-weight:620; color:#eef6ff; }",
+      ".ov8 .ov10-archives-sub { font-size:12px; color:var(--v10-muted); line-height:1.6; margin-bottom:10px; }",
+      ".ov8 .ov10-archive-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:space-between; padding:10px 12px; border-radius:12px; border:1px solid rgba(148,163,184,.10); background:rgba(148,163,184,.03); margin-top:8px; }",
+      ".ov8 .ov10-archive-info { flex:1 1 240px; min-width:0; display:flex; flex-direction:column; gap:3px; }",
+      ".ov8 .ov10-archive-name { font-size:13px; font-weight:600; color:#eaf4ff; }",
+      ".ov8 .ov10-archive-meta { font-size:11.5px; color:var(--v10-muted); line-height:1.55; overflow-wrap:anywhere; }",
+      ".ov8 .ov10-pulse-legend { display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--v10-muted); }",
+      ".ov8 .ov10-pulse-legend i { width:7px; height:7px; border-radius:50%; background:#22d3ee; display:inline-block; animation:ov10-breathe 2.4s ease-in-out infinite; }",
+      "@media (max-width: 640px) { .ov8 .ov8-wrap { padding:22px 14px 64px; } .ov8 .ov8-head { gap:10px; margin-bottom:18px; } .ov8 .ov8-title { font-size:22px; } .ov8 .ov8-head-actions { gap:6px; } .ov8 .ov10-lead-grid { grid-template-columns:minmax(0,1fr); } .ov8 .ov10-lead { padding:16px 16px 12px; } .ov8 .ov10-pop { width:calc(100vw - 30px); } .ov8 .ov10-pop-close { display:inline-grid; } .ov8 .ov9-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov8 .ov9-detail-head { padding:16px 14px; } .ov8 .ov9-detail-name { font-size:19px; } .ov8 .ov9-expert-grid { grid-template-columns:minmax(0,1fr); } .ov8 .ov10-stats { gap:14px; } }",
+      "@media (prefers-reduced-motion: reduce) { .ov8::before, .ov8 .ov10-lead, .ov8 .ov10-lead::after, .ov8 .ov10-dot.is-live, .ov8 .ov10-stat-num, .ov8 .ov10-pulse-legend i { animation:none !important; } .ov8 .ov10-lead, .ov8 .ov10-lead:hover, .ov8 .ov9-expert:hover, .ov8 .ov8-card:hover, .ov8 .ov8-btn:hover:not(:disabled) { transform:none !important; } .ov8 .ov10-pop, .ov8 .ov10-lead, .ov8 .ov8-btn, .ov8 .ov9-tab { transition:none !important; } }",
+      ".ov10-archives { margin:14px 0 18px; padding:16px 18px; border-radius:16px; border:1px solid rgba(148,163,184,.14); background:rgba(13,21,38,.66); color:#e8f0fb; }",
+      ".ov10-archives-title { margin:0 0 4px; font-size:14px; font-weight:620; color:#eef6ff; }",
+      ".ov10-archives-sub { font-size:12px; color:#8a9bb5; line-height:1.6; margin-bottom:10px; }",
+      ".ov10-archive-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; justify-content:space-between; padding:10px 12px; border-radius:12px; border:1px solid rgba(148,163,184,.10); background:rgba(148,163,184,.03); margin-top:8px; }",
+      ".ov10-archive-info { flex:1 1 240px; min-width:0; display:flex; flex-direction:column; gap:3px; }",
+      ".ov10-archive-name { font-size:13px; font-weight:600; color:#eaf4ff; }",
+      ".ov10-archive-meta { font-size:11.5px; color:#8a9bb5; line-height:1.55; overflow-wrap:anywhere; }",
       '@media (max-width: 860px) { .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:minmax(0,1fr); } }',
       '@media (max-width: 640px) { .ov8 .ov8-wrap { padding:16px 12px 48px; } .ov8 .ov8-title { font-size:22px; } .ov8 .ov8-title:after { display:block; font-size:10px; letter-spacing:2px; margin-top:4px; } .ov8 .ov8-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov9-kpis { grid-template-columns:repeat(2, minmax(0,1fr)); } .ov9-lead-grid, .ov9-expert-grid { grid-template-columns:1fr; } .ov9-tab { padding:0 12px; height:32px; font-size:11px; } .ov9-lead-card, .ov9-expert, .ov9-detail-head { padding:14px; } .ov9-detail-name { font-size:18px; } .ov9-lead-name { font-size:14px; } .ov9-option-row { grid-template-columns:1fr; } .ov8 .ov8-card-actions { width:100%; } .ov8 .ov8-card-actions .ov8-btn { flex:1 1 auto; } .ov8 .orch-modal-backdrop { padding:12px 8px; } .ov8 .orch-modal { max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px); padding:14px 12px; } }',
       '@media (prefers-reduced-motion: reduce) { .ov9-dot.pulse, .ov8 .ov8-pulse.on { animation:none !important; } .ov9-lead-card:hover, .ov9-expert:hover, .ov8 .ov8-card:hover, .ov8 .ov8-kpi:hover, .ov8 .ov8-btn:hover:not(:disabled) { transform:none !important; } }',
@@ -1381,45 +1550,81 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'ov9-led-state ov8-tone-' + tone, 'data-orch': props.orch || 'lead-state', 'data-orch-lead-state': lead.state || '' },
         h('span', { className: 'ov9-dot' + (pulse ? ' pulse' : '') }), h('span', null, v9LeadStateLabel(lead)))
     }
-    function V9LeadCard(props) {
+    // v1.0.0 极简负责人卡 + 简介浮窗（悬停 / 键盘 focus / 移动端点按 i）
+    function v10LeadTone(lead) { return (lead && lead.lost) ? 'red' : (V9_LEAD_TONE[lead && lead.state] || 'gray') }
+    function v10LeadStateText(lead) { return (lead && lead.lost) ? '失联' : v9LeadStateLabel(lead) }
+    function V10LeadCard(props) {
       const { lead, busy, onDetail, onNew, onCoordinator } = props
+      const [infoOpen, setInfoOpen] = useState(false)
+      useEffect(() => {
+        if (!infoOpen) return undefined
+        const onDoc = (e) => { try { const t = e && e.target; if (t && typeof t.closest === 'function' && t.closest('[data-orch="lead-card"]')) return } catch { /* ignore */ } setInfoOpen(false) }
+        try { document.addEventListener('click', onDoc) } catch { /* no dom */ }
+        return () => { try { document.removeEventListener('click', onDoc) } catch { /* ignore */ } }
+      }, [infoOpen])
       if (!lead) return null
       const counts = lead.counts || {}
       const projects = Array.isArray(lead.projects) ? lead.projects : []
+      const experts = Array.isArray(lead.experts) ? lead.experts : []
       const ordered = projects.slice().sort((a, b) => {
-        const fa = (a.state === 'done' || a.state === 'cancelled') ? 1 : 0; const fb = (b.state === 'done' || b.state === 'cancelled') ? 1 : 0
+        const fa = (a.state === 'done' || a.state === 'cancelled') ? 1 : 0
+        const fb = (b.state === 'done' || b.state === 'cancelled') ? 1 : 0
         return fa - fb || String(b.lastActivityAt || b.updatedAt || '').localeCompare(String(a.lastActivityAt || a.updatedAt || ''))
       })
+      const tone = v10LeadTone(lead)
+      const stateText = v10LeadStateText(lead)
+      const live = !lead.lost && (lead.state === 'awaiting_user' || lead.state === 'working' || lead.state === 'error')
       const stop = (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation() }
-      return h('article', { className: 'ov9-lead-card ov8-tone-' + (V9_LEAD_TONE[lead.state] || 'gray'), 'data-orch': 'lead-card', 'data-orch-lead': lead.id, 'data-orch-lead-state': lead.state || '',
-        tabIndex: 0, role: 'button', 'aria-label': '负责人 ' + (lead.name || '') + ' · 查看详情',
-        onClick: (e) => { if (e && e.target && e.target.closest && e.target.closest('button')) return; onDetail() },
-        onKeyDown: (e) => { if (e && (e.key === 'Enter' || e.key === ' ')) { if (typeof e.preventDefault === 'function') e.preventDefault(); onDetail() } } },
-        h('div', { className: 'ov9-lead-top' },
-          v8Avatar(lead.name, lead.roleLabel, 'violet', 40),
-          h('div', { className: 'ov9-lead-id' },
-            h('div', { className: 'ov9-lead-name', title: lead.rawName || lead.name || '' }, lead.name || '负责人'),
-            h('div', { className: 'ov9-lead-role' }, '〔' + (lead.roleLabel || '负责人') + '〕' + (lead.workspaceName ? ' · ' + lead.workspaceName : '') + ' · LEAD NODE')),
-          V9LeadState({ lead })),
-        h('div', { className: 'ov9-lead-duty', title: lead.dutyFull || lead.duty || '' }, v9Clip(lead.duty || '尚未填写职责方向', 110)),
-        h('div', { className: 'ov9-lead-stats' },
-          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.activeProjects || 0)), h('span', { className: 'ov9-stat-cap' }, '进行中项目'), h('span', { className: 'ov9-stat-sub' }, '名下共 ' + String(counts.projects || 0))),
-          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.experts || 0)), h('span', { className: 'ov9-stat-cap' }, '下属专家'), h('span', { className: 'ov9-stat-sub' }, '执行中 ' + String(counts.workingExperts || 0))),
-          h('div', { className: 'ov9-stat' }, h('span', { className: 'ov9-stat-num' }, String(counts.awaitingUser || 0)), h('span', { className: 'ov9-stat-cap' }, '等你决定'), h('span', { className: 'ov9-stat-sub' }, '待验收 ' + String(counts.review || 0)))),
-        ordered.length ? h('div', { className: 'ov9-lead-projs' }, ordered.slice(0, 3).map((lp) => {
-          const tone = v9ToneForState(lp.state)
-          return h('div', { key: lp.id, className: 'ov9-lead-proj ov9-tone-' + tone, 'data-orch': 'lead-project', 'data-orch-project-id': lp.id, 'data-orch-state': lp.state || '' },
-            h('span', { className: 'ov9-proj-dot' }),
-            h('span', { className: 'ov9-proj-name' }, v9Clip(lp.title || '未命名项目', 22)),
-            h('span', { className: 'ov9-proj-state' }, lp.stateLabel || lp.status || ''),
-            h('span', { className: 'ov9-proj-team' }, String(lp.teamSize || 0) + ' 人'))
-        })) : h('div', { className: 'ov9-lead-empty' }, '名下暂无项目 · 可点击「新建项目」交给该负责人'),
-        lead.summary ? h('div', { className: 'ov9-lead-summary' }, v8Icon('pulse', 11), h('span', null, v9Clip(lead.summary, 120))) : null,
-        h('div', { className: 'ov9-lead-foot' },
+      const delay = (Number(props.index) || 0) * 70
+      const stat = (key, iconName, n, cap) => {
+        const v = Number(n) || 0
+        return h('span', { className: 'ov10-stat' + (v === 0 ? ' is-zero' : ''), 'data-orch': 'lead-stat', 'data-orch-stat': key, title: cap + '：' + String(v), 'aria-label': cap + ' ' + String(v) },
+          v8Icon(iconName, 13), h('span', { key: key + ':' + String(v), className: 'ov10-stat-num' }, String(v)))
+      }
+      const popProjects = ordered.slice(0, 2)
+      const popExperts = experts.slice(0, 6)
+      return h('article', {
+        className: 'ov10-lead ov10-tone-' + tone + (live ? ' is-live' : '') + (infoOpen ? ' is-open' : ''),
+        'data-orch': 'lead-card', 'data-orch-lead': lead.id, 'data-orch-lead-state': lead.state || '', 'data-orch-info-open': infoOpen ? 'true' : 'false',
+        style: { animationDelay: String(delay) + 'ms' }, tabIndex: 0, role: 'button', 'aria-label': '负责人 ' + (lead.name || '') + ' · 查看详情',
+        onClick: (e) => { const t = e && e.target; if (t && typeof t.closest === 'function' && t.closest('button, a, input, textarea, select')) return; onDetail() },
+        onKeyDown: (e) => {
+          if (!e) return
+          if (e.key === 'Escape') { setInfoOpen(false); const cur = e.currentTarget; const ae = typeof document !== 'undefined' ? document.activeElement : null; if (cur && ae && typeof cur.contains === 'function' && cur.contains(ae) && typeof ae.blur === 'function') ae.blur(); return }
+          const t = e.target
+          if (t && typeof t.closest === 'function' && t.closest('button, a, input, textarea, select')) return
+          if (e.key === 'Enter' || e.key === ' ') { if (typeof e.preventDefault === 'function') e.preventDefault(); onDetail() }
+        },
+      },
+        h('div', { className: 'ov10-top' },
+          v8Avatar(lead.name, lead.roleLabel, 'violet', 38),
+          h('div', { className: 'ov10-id' }, h('div', { className: 'ov10-name', title: lead.rawName || lead.name || '' }, lead.name || '负责人')),
+          h('span', { className: 'ov10-dot', role: 'img', title: '状态：' + stateText, 'aria-label': '状态：' + stateText, 'data-orch': 'lead-light', 'data-orch-lead-state': lead.state || '' }),
+          h('button', { type: 'button', className: 'ov10-info', 'data-orch': 'lead-info', 'aria-label': '负责人简介：' + (lead.name || ''), 'aria-expanded': infoOpen ? 'true' : 'false', onClick: (e) => { stop(e); setInfoOpen(!infoOpen) } }, 'i')),
+        h('div', { className: 'ov10-stats', 'data-orch': 'lead-stats' },
+          stat('projects', 'spark', counts.projects !== undefined ? counts.projects : projects.length, '项目'),
+          stat('experts', 'team', counts.experts !== undefined ? counts.experts : experts.length, '专家'),
+          stat('waiting', 'wait', counts.awaitingUser || 0, '等待')),
+        h('div', { className: 'ov10-foot' },
           h('button', { type: 'button', className: 'ov8-btn primary small', disabled: busy, 'data-orch': 'lead-detail', onClick: (e) => { stop(e); onDetail() } }, '查看详情'),
           h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'lead-new-project', onClick: (e) => { stop(e); onNew() } }, '＋ 新建项目'),
-          h('button', { type: 'button', className: 'ov8-btn small', disabled: busy || !lead.id, 'data-orch': 'lead-open-session', onClick: (e) => { stop(e); onCoordinator(lead.id) } }, '打开负责人会话')))
+          h('button', { type: 'button', className: 'ov8-btn ghost small', disabled: busy || !lead.id, 'data-orch': 'lead-open-session', onClick: (e) => { stop(e); onCoordinator(lead.id) } }, '打开会话')),
+        h('div', { className: 'ov10-pop', 'data-orch': 'lead-pop', role: 'dialog', 'aria-label': '负责人简介与摘要', 'aria-hidden': infoOpen ? 'false' : 'true' },
+          h('div', { className: 'ov10-pop-head' },
+            h('span', { className: 'ov10-pop-title' }, lead.name || '负责人'),
+            V9LeadState({ lead, orch: 'pop-state' }),
+            h('button', { type: 'button', className: 'ov10-pop-close', 'data-orch': 'pop-close', 'aria-label': '关闭简介', onClick: (e) => { stop(e); setInfoOpen(false) } }, '×')),
+          h('div', { className: 'ov10-pop-duty' }, v9Clip(lead.dutyFull || lead.duty || '尚未填写职责方向', 140)),
+          h('div', { className: 'ov10-pop-sec' }, h('span', { className: 'ov10-pop-cap' }, '项目'),
+            popProjects.length ? popProjects.map((lp) => h('div', { key: lp.id, className: 'ov10-pop-row ov10-tone-' + v9ToneForState(lp.state), 'data-orch': 'lead-project', 'data-orch-project-id': lp.id, 'data-orch-state': lp.state || '' },
+              h('span', { className: 'ov10-dot' }), h('span', { className: 'ov10-pop-proj' }, lp.title || '未命名项目'),
+              h('span', { className: 'ov10-pop-state' }, (lp.stateLabel || lp.status || '') + (lp.taskCount ? ' · ' + lp.taskCount + ' 任务' : '')))) : h('span', { className: 'ov10-pop-empty' }, '名下暂无项目')),
+          h('div', { className: 'ov10-pop-sec' }, h('span', { className: 'ov10-pop-cap' }, '专家 ' + String(experts.length)),
+            popExperts.length ? h('div', { className: 'ov10-pop-people' }, popExperts.map((ex) => h('span', { key: ex.key || ex.name, className: 'ov10-chip ov10-tone-' + v9ToneForState(ex.state), 'data-orch': 'pop-expert' }, h('i', null), ex.name || '专家', ex.stateLabel ? ' · ' + ex.stateLabel : ''))) : h('span', { className: 'ov10-pop-empty' }, '暂无固定专家')),
+          (lead.summary || lead.lost) ? h('div', { className: 'ov10-pop-sec' }, h('span', { className: 'ov10-pop-cap' }, '待处理'),
+            h('div', { className: 'ov10-pop-wait' }, lead.lost && !lead.summary ? ('会话失联' + (lead.lostReason ? '：' + lead.lostReason : '')) : v9Clip(lead.summary, 160))) : null))
     }
+    function V9LeadCard(props) { return h(V10LeadCard, props) }
     function V9ExpertCard(props) {
       const { ex, busy, onOpenProject } = props
       const [openDuty, setOpenDuty] = useState(false)
@@ -1455,7 +1660,13 @@ window.__ModuleLoader__.load({
         })) : h('div', { className: 'ov9-expert-empty' }, '暂无项目线程 · 等待负责人派活'))
     }
     function V9LeadDetail(props) {
-      const { lead, st, busy, onBack, onOpen, onCoordinator, onNewProject, onEdit, onAppend, onComplete, onTerminate } = props
+      const { lead, st, busy, onBack, onOpen, onCoordinator, onNewProject, onEdit, onAppend, onComplete, onTerminate, onRename, onArchive } = props
+      const [draft, setDraft] = useState((lead && lead.name) || '')
+      const [renaming, setRenaming] = useState(false)
+      const [renameErr, setRenameErr] = useState('')
+      const [confirmArch, setConfirmArch] = useState(false)
+      const [archiving, setArchiving] = useState(false)
+      const [archErr, setArchErr] = useState('')
       if (!lead) return null
       const counts = lead.counts || {}
       const experts = Array.isArray(lead.experts) ? lead.experts : []
@@ -1471,6 +1682,25 @@ window.__ModuleLoader__.load({
         const sig = v8Signal(p, st)
         return h(V8Card, { key: p.id, p, sig, busy, onOpen: () => onOpen(p.id), onCoordinator: () => onCoordinator(p.ownerSessionId || (sig.owner && sig.owner.sessionId)), onEdit: () => onEdit(p), onAppend: () => onAppend(p), onComplete: () => onComplete(p), onTerminate: () => onTerminate(p) })
       }
+      const renameBlocked = !lead.id || lead.found === false || !!lead.lost
+      const renameReason = renameBlocked ? '该负责人的 DSH 会话不存在或已失联，暂时不能改名。请先恢复会话。' : ''
+      const submitRename = async () => {
+        if (renaming || busy || renameBlocked) return
+        const next = String(draft || '').trim()
+        if (!next) { setRenameErr('名称不能为空'); return }
+        if (next === String(lead.name || '')) { setRenameErr('名称没有变化'); return }
+        setRenameErr(''); setRenaming(true)
+        try {
+          const saved = typeof onRename === 'function' ? await onRename(next) : next
+          setDraft(saved || next)
+        } catch (e) { setRenameErr((e && e.message) || String(e)) } finally { setRenaming(false) }
+      }
+      const doArchive = async () => {
+        if (archiving || busy) return
+        setArchErr(''); setArchiving(true)
+        try { if (typeof onArchive === 'function') await onArchive() } catch (e) { setArchErr((e && e.message) || String(e)); setArchiving(false) }
+      }
+      const working = busy || renaming || archiving
       return h('section', { className: 'ov9-detail', 'data-orch': 'lead-detail', 'data-orch-lead': lead.id },
         h('div', { className: 'ov9-detail-head' },
           h('div', { className: 'ov9-kicker' }, 'LEAD NODE // 负责人节点'),
@@ -1478,7 +1708,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'ov8-btn small', disabled: busy, 'data-orch': 'lead-back', onClick: onBack }, '← 返回负责人列表'),
             v8Avatar(lead.name, lead.roleLabel, 'violet', 44),
             h('div', { style: { minWidth: 0, flex: '1 1 220px' } },
-              h('div', { className: 'ov9-detail-name' }, lead.name || '负责人'),
+              h('div', { className: 'ov9-detail-name', 'data-orch': 'detail-lead-name' }, lead.name || '负责人'),
               h('div', { className: 'ov9-lead-role' }, '〔' + (lead.roleLabel || '负责人') + '〕' + (lead.workspaceName ? ' · ' + lead.workspaceName : '') + (lead.rawName ? ' · 源会话名：' + lead.rawName : ''))),
             V9LeadState({ lead }),
             lead.lost ? h('span', { className: 'ov8-flag ov8-tone-red' }, v8Icon('alert', 12), '会话失联' + (lead.lostReason ? '：' + v9Clip(lead.lostReason, 60) : '')) : null),
@@ -1486,13 +1716,28 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ov9-detail-actions' },
             h('button', { type: 'button', className: 'ov8-btn primary', disabled: busy || !lead.id, 'data-orch': 'detail-open-session', onClick: () => onCoordinator(lead.id) }, '打开负责人会话'),
             h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy, 'data-orch': 'detail-new-project', onClick: () => onNewProject(lead.id) }, '＋ 新建项目（归此负责人）')),
+          h('div', { className: 'ov10-rename', 'data-orch': 'lead-rename' },
+            h('label', { htmlFor: 'ov10-rename-input' }, '负责人名字（= DSH 会话标题）'),
+            h('input', { id: 'ov10-rename-input', className: 'orch-input', 'data-orch': 'rename-input', value: draft, maxLength: 60, disabled: working || renameBlocked, placeholder: '输入新的会话标题', onChange: (e) => { setDraft(e && e.target ? e.target.value : '') }, onKeyDown: (e) => { if (e && e.key === 'Enter') submitRename() } }),
+            h('button', { type: 'button', className: 'ov8-btn small primary', disabled: working || renameBlocked || String(draft || '').trim() === String(lead.name || ''), 'data-orch': 'rename-submit', onClick: submitRename }, renaming ? '正在重命名…' : '改名并同步会话标题'),
+            renameBlocked ? h('div', { className: 'ov10-rename-hint', 'data-orch': 'rename-disabled-reason' }, renameReason) : h('div', { className: 'ov10-rename-hint' }, '改名会直接重命名该负责人的 DSH 原生会话标题，并同步到首页、全部项目与详情。'),
+            renameErr ? h('div', { className: 'ov10-rename-err', role: 'alert', 'data-orch': 'rename-error' }, renameErr) : null),
           h('div', { className: 'ov9-kpis', style: { marginTop: 14 } },
             h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.activeProjects || 0)), h('div', { className: 'ov9-kpi-cap' }, '进行中项目')),
             h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.projects || 0)), h('div', { className: 'ov9-kpi-cap' }, '名下项目')),
             h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.experts || 0)), h('div', { className: 'ov9-kpi-cap' }, '固定专家')),
             h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.awaitingUser || 0)), h('div', { className: 'ov9-kpi-cap' }, '等你决定')),
             h('div', { className: 'ov9-kpi' }, h('div', { className: 'ov9-kpi-num' }, String(counts.review || 0)), h('div', { className: 'ov9-kpi-cap' }, '待验收'))),
-          lead.summary ? h('div', { className: 'ov9-lead-summary', style: { marginTop: 10 } }, v8Icon('pulse', 12), h('span', null, lead.summary)) : null),
+          lead.summary ? h('div', { className: 'ov9-lead-summary', style: { marginTop: 10 } }, v8Icon('pulse', 12), h('span', null, lead.summary)) : null,
+          h('div', { className: 'ov10-arch', 'data-orch': 'lead-archive' },
+            h('div', { className: 'ov10-arch-text' }, confirmArch
+              ? '确认归档「' + (lead.name || '') + '」？其名下项目会随负责人一起隐藏，未结束任务（' + String(counts.activeProjects || 0) + ' 个进行中项目）将被取消并保留记录，不会自动重跑。归档后可在「高级管理 → 已归档负责人」恢复。'
+              : '归档负责人：默认视图与 KPI 隐藏其本人及名下所有项目；记录保留，可在高级管理中恢复。'),
+            h('div', { className: 'ov10-arch-actions' },
+              confirmArch ? h('button', { type: 'button', className: 'ov8-btn danger small', disabled: working, 'data-orch': 'archive-confirm', onClick: doArchive }, archiving ? '正在归档…' : '确认归档负责人') : null,
+              confirmArch ? h('button', { type: 'button', className: 'ov8-btn small', disabled: working, 'data-orch': 'archive-cancel', onClick: () => { setConfirmArch(false); setArchErr('') } }, '取消') : null,
+              !confirmArch ? h('button', { type: 'button', className: 'ov8-btn small', disabled: busy || !lead.id, 'data-orch': 'lead-archive-btn', onClick: () => { setConfirmArch(true); setArchErr('') } }, '归档负责人') : null),
+            archErr ? h('div', { className: 'ov10-rename-err', role: 'alert', 'data-orch': 'archive-error' }, archErr) : null)),
         h('div', null,
           h('div', { className: 'ov9-subhead' },
             h('h3', { className: 'ov9-subtitle' }, '下属专家 · 固定身份'),
@@ -1558,15 +1803,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ov8-logo' }, icon(22)),
           h('div', null,
             h('h1', { className: 'ov8-title' }, 'AI 项目指挥台'),
-            h('div', { className: 'ov8-sub' }, '负责人 → 专家团队 → 项目 · LEAD → SPECIALISTS → PROJECTS'))),
+            h('div', { className: 'ov8-sub' }, '项目 · 负责人 · 专家'))),
         h('div', { className: 'ov8-head-actions' },
           h('button', { type: 'button', className: 'ov8-btn', onClick: () => setAdmin(true) }, '高级管理'),
           h('button', { type: 'button', className: 'ov8-btn', onClick: openWorkbenchAndNative }, '切回 DSH 原生界面')))
       if (!st) return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench' }, h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS), h('div', { className: 'ov8-wrap' }, brandHead, h(Banner, { snap }), snap.loading ? h('div', { className: 'ov8-empty' }, '正在读取项目状态…') : h('div', { className: 'ov8-empty' }, '项目指挥台暂时不可用；请稍候重试或切回原生界面。')))
       const onboarded = !!(st.preferences && st.preferences.onboarding && st.preferences.onboarding.completed)
-      const projects = Object.values(st.projects || {})
-      const questions = (Array.isArray(st.userQuestions) ? st.userQuestions : Object.values(st.userQuestions || {})).filter((q) => q && (q.status === undefined || q.status === 'open'))
-      const proposals = (Array.isArray(st.roleProposals) ? st.roleProposals : []).filter((p) => p && p.status === 'pending')
+      const projects = Object.values(st.projects || {}).filter((p) => p && !p.hidden)
+      const visibleProjectIds = new Set(projects.map((p) => p.id))
+      const questions = (Array.isArray(st.userQuestions) ? st.userQuestions : Object.values(st.userQuestions || {})).filter((q) => q && (q.status === undefined || q.status === 'open') && (!q.projectId || visibleProjectIds.has(q.projectId)))
+      const proposals = (Array.isArray(st.roleProposals) ? st.roleProposals : []).filter((p) => p && p.status === 'pending' && (!p.projectId || visibleProjectIds.has(p.projectId)))
       const sessionOf = (id) => (st.sessions && st.sessions[id]) || null
       const roleLabel = (rid) => (st.roles && st.roles[rid] && (st.roles[rid].label || st.roles[rid].name)) || rid || '—'
       const enriched = projects.map((p) => ({ p, sig: v8Signal(p, st) }))
@@ -1845,11 +2091,11 @@ window.__ModuleLoader__.load({
       const leadsSection = h('section', { className: 'ov8-section', 'data-orch': 'leads', 'aria-label': '负责人总览' },
         h('div', { className: 'ov8-sec-head' },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
-            h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '负责人 · 指挥节点')),
-            h('span', { className: 'ov8-sec-count' }, 'LEADS ' + leads.length + ' · 等你决定 ' + String(leads.reduce((n, l) => n + Number((l && l.counts && l.counts.awaitingUser) || 0), 0)))),
+            h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '负责人')),
+            h('span', { className: 'ov8-sec-count' }, leads.length + ' 位 · 等你决定 ' + String(leads.reduce((n, l) => n + Number((l && l.counts && l.counts.awaitingUser) || 0), 0)))),
           h('button', { type: 'button', className: 'ov8-btn cta', disabled: busy || submitting, 'data-orch-primary': 'new-project', onClick: () => openNew() }, '＋ 发起新项目')),
-        leads.length ? h('div', { className: 'ov9-lead-grid', 'data-orch': 'lead-grid' }, leads.map((l) => h(V9LeadCard, {
-          key: l.id, lead: l, busy: busy || submitting,
+        leads.length ? h('div', { className: 'ov9-lead-grid ov10-lead-grid', 'data-orch': 'lead-grid' }, leads.map((l, i) => h(V10LeadCard, {
+          key: l.id, lead: l, index: i, busy: busy || submitting,
           onDetail: () => openLead(l.id),
           onNew: () => openNew(l.id),
           onCoordinator: (sid) => openCoordinator(sid || l.id),
@@ -1872,6 +2118,21 @@ window.__ModuleLoader__.load({
         onAppend: (p) => openAppend(p),
         onComplete: (p) => openComplete(p),
         onTerminate: (p) => openTerminate(p),
+        onRename: async (name) => {
+          const r = await act('renameLead', { leadId: curLead.id, name })
+          await refreshQuiet()
+          const titled = (r && r.lead && r.lead.name) || name
+          flash('负责人已改名为「' + titled + '」，DSH 会话标题已同步', curLead.id)
+          return titled
+        },
+        onArchive: async () => {
+          const who = curLead
+          const r = await act('archiveLead', { leadId: who.id })
+          await refreshQuiet()
+          setLeadId(null); setView('leads')
+          const n = r && r.archive && Array.isArray(r.archive.cancelledTasks) ? r.archive.cancelledTasks.length : 0
+          flash('已归档负责人「' + (who.name || '') + '」：其项目已随负责人隐藏' + (n ? '，取消了 ' + n + ' 个未结束任务（记录保留）' : ''))
+        },
       }) : null
       return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench', 'data-orch-view-active': curView },
         h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS),
@@ -1944,7 +2205,7 @@ window.__ModuleLoader__.load({
       el.textContent = buildBadgeCss(mainId, legacySessions, leadWait)
     }
     if (typeof globalThis !== 'undefined' && globalThis.__ORCH_CLIENT_TEST__) {
-      globalThis.__ORCH_CLIENT_TEST__ = { mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState }
+      globalThis.__ORCH_CLIENT_TEST__ = { V10LeadCard, v10LeadTone, v10LeadStateText, ArchivesPanel, mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState }
     }
     return {
       inject: ['slots', 'contextMenus', 'uiWorkspace', 'layout'],

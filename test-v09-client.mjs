@@ -134,7 +134,7 @@ assert(!/[A-Za-z]/.test('负责人节点'), 'sanity')
 // ---- 3. Workbench default leads view ----
 let html = wb()
 assert(findAll(wbNode(), (n) => n.props && n.props['data-orch'] === 'workbench').length === 1, 'workbench root rendered')
-assert(html.includes('负责人 · 指挥节点'), 'leads section title')
+assert(html.includes('位 · 等你决定') && !html.includes('负责人 · 指挥节点'), 'leads section title (v1.0 clean header)')
 assert(html.includes('＋ 发起新项目'), 'primary CTA new project')
 assert(byHook('view-tabs').length === 1, 'view tabs rendered')
 assert(byHook('lead-card').length === 2, 'two lead cards rendered')
@@ -142,7 +142,7 @@ assert(html.includes('总控甲') && html.includes('总控乙'), 'lead names vis
 assert(html.includes('负责 dsh-orchestrator 主线与交付'), 'lead duty visible')
 assert(html.includes('等你决定') && html.includes('空闲'), 'lead states visible')
 assert(html.includes('项目甲 · 组织视图') && html.includes('项目乙 · 空闲团队'), 'lead project mini list')
-assert(html.includes('下属专家') && html.includes('执行中 1'), 'lead expert summary count')
+assert(html.includes('专家 2') && html.includes('执行中'), 'lead popover expert summary')
 assert(!html.includes('· 4席'), 'no seat-count suffix on expert names')
 const leadsTab = byHook('view-tabs')[0].children.find((c) => c.props && c.props['data-orch-view'] === 'leads')
 const projectsTab = byHook('view-tabs')[0].children.find((c) => c.props && c.props['data-orch-view'] === 'projects')
@@ -164,7 +164,7 @@ assert(byHook('append-project').length >= 2 && byHook('complete-project').length
 // back to leads
 await click(byHook('view-tabs')[0].children.find((c) => c.props && c.props['data-orch-view'] === 'leads'))
 html = wb()
-assert(html.includes('负责人 · 指挥节点') && byHook('lead-card').length === 2, 'switching back restores leads view')
+assert(html.includes('位 · 等你决定') && byHook('lead-card').length === 2, 'switching back restores leads view')
 
 // ---- 4. lead detail ----
 const leadCardA = byHook('lead-card')[0]

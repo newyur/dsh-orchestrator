@@ -1,6 +1,6 @@
-# DSH Orchestrator · v0.9.1 AI 项目指挥台（负责人优先组织视图 · 固定专家团队 · 完成/终止/追加 · 高级赛博朋克 HUD）
+# DSH Orchestrator · v1.0.0 AI 项目指挥台（归档级联隐藏 · 极简图标负责人卡 · 动态赛博 HUD）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.9.1**（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.0.0**（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -182,7 +182,11 @@ node test-v061.mjs
 node test-v07.mjs
 node test-v07-client.mjs
 node test-v08.mjs
-node test-v08-client.mjs
+
+node test-v09.mjs
+node test-v09-client.mjs
+node test-v10.mjs
+node test-v10-client.mjs
 ```
 
 测试全部使用临时状态/模拟原生接口，不接触真实 profile、真实业务数据或模型。当前回归结果：
@@ -249,3 +253,37 @@ node test-v08-client.mjs
 - `.ov8 .orch-modal { width:100%; max-width:620px; max-height:calc(100vh - 48px)/calc(100dvh - 48px); overflow:auto; overscroll-behavior:contain; padding:18px 20px }`（弹窗内容可滚动）；
 - 640px 以下媒体查询：遮罩 padding 12px 8px、弹窗 max-height 与 padding 收紧，移动端居中可见且可滚动；
 - `test-v09-client.mjs` 新增第 14 组 CSS 回归断言（解析 V9_CSS 规则块，要求 backdrop 为 fixed/inset:0/flex 居中/overflow:auto，modal 有 max-width/max-height/overflow:auto，并覆盖 640px 媒体查询），可抓住本次缺陷。项目作战室抽屉 `.ov8-room-backdrop` 原本就是 `position:fixed; inset:0`，已复查通过。
+## 15. v1.0.0 归档级联隐藏、极简图标卡与动态赛博界面
+
+**归档级联（以 DSH 原生会话归档为准）**
+
+- 负责人会话被原生归档后，该负责人与其名下所有项目从首页、负责人列表、全部项目、待办/等你决定与 KPI 中隐藏；其未结束任务（running/queued 等）由既有 terminate/cancel 机制自动取消并保留记录，项目置为 `paused`（`pausedBy:'lead-archived'`），不弹警告、不自动重跑；只处理该负责人名下项目，其他负责人不受影响。
+- 归档负责人、被取消任务、暂停项目均有审计（`lead-archived` / `task-cancelled-lead-archive` / `lead-restored` 等）与持久化（state.archivedLeads）；重复归档/恢复幂等。
+- 原生解归档后自动恢复显示（native reconciliation），项目保持暂停/待确认状态，已取消任务不复活；需要用户明确「继续/重派」。若原生归档状态不在活跃会话列表里，后端 reconciliation 与持久 `archivedLeads` 标记仍保证 summary 与 UI 正确过滤且可恢复。
+- 空壳负责人（0 项目，含只有空闲专家但 0 项目）默认隐藏并进入 `hiddenLeads`（reason=`empty`）；失联/异常但仍有在管项目的负责人保留显示（标异常），不会被误隐。
+- 「高级管理 → 已归档负责人」列出已归档负责人（原因、项目数、已取消任务数、归档时间），可一键恢复（`restoreLead`）。负责人详情内提供「归档负责人」（二次确认，明确后果）。服务端 action `archiveLead` / `restoreLead` 仅用户可调用、跨 lead 隔离、带审计与持久化，并校验 lead 存在与归属。
+- summary 扩展：`leads` 只含当前可见负责人（已过滤隐藏/归档/空壳）、新增 `hiddenLeads`（含隐藏原因）、`archivedLeads`（供高级管理查看恢复）；项目的 `hidden` 标记与其 `team`/专家聚合继续工作；旧字段保持兼容。
+
+**图标化极简负责人卡**
+
+- 折叠卡只保留：头像/首字母、短名字、状态灯（空闲/进行中/异常/等待，呼吸动效）、三组图标数字（项目/专家/等待，0 值以 `is-zero` 弱化）。不再显示整段职责说明书、重复角色标签或英文小标签。
+- 悬停 / 键盘 focus / 移动端点击 `i` 按钮弹出玻璃浮窗：一句职责方向、最多 2 个项目与进度摘要（未结束优先）、专家/成员名单、等待原因/需用户处理摘要；浮窗不被屏幕边缘裁切，移动端可点击关闭，Esc 可关闭。
+- 点击卡片其余区域进入负责人详情；详情保留完整职责/专家/项目与全部操作。负责人切换、全部项目、详情、新建项目、追加、完成、终止、高级管理、打开会话等旧功能全部保留。
+
+**负责人名字 = DSH 会话标题**
+
+- 负责人显示名取 DSH 原生会话标题（session header title / `sessionTitle`），不再拼接重复〔总控〕与长 UUID；无标题时使用可读短默认名（如「负责人·后四位」）。
+- 详情页提供改名入口：`renameLead` 调用 `ctx.sessionTitle.rename` 重命名真实 DSH 会话标题，并立即同步 state/首页/全部项目/详情（同步反映到 DSH 侧栏与会话头）。无会话/失联负责人改名禁用并说明原因。
+
+**视觉与动态（更干净、克制）**
+
+- 保留暗色赛博朋克 DNA 并降噪：减少粗发光边框/密集英文标签/重复标题/杂乱网格，提升留白、排版层级与对比；深空暗底 + 克制青/紫/品红霓虹点缀、细线分隔。
+- 动态：背景极光/细网格缓慢漂移、卡片错峰淡入（`ov10-rise`）、hover 轻上浮与边缘流光、数字变化过渡、活动状态呼吸灯、筛选/切换平滑过渡；无满屏闪烁，完整尊重 `prefers-reduced-motion`。
+- 390px 移动端与亮/暗主题可读；只有 2 个有效负责人时首页均衡居中显示。
+
+**验证**
+
+- `test-v10.mjs`（后端 465 断言）覆盖：原生归档 lead → lead 与其项目从 summary 默认列表隐藏、未结束任务被取消且不重跑、其他 lead 项目不受影响、归档列表可查；恢复后项目回来仍暂停、任务保持 cancelled/不重启；0 项目空壳 lead 隐藏；有项目异常 lead 保留；改名走 native `sessionTitle.rename` 且状态/显示同步；插件归档/恢复路径与幂等、跨 lead 隔离、审计。
+- `test-v10-client.mjs`（80 断言）覆盖：图标精简卡/浮窗内容与项目上限/0 弱化/键盘 focus/点击与 Esc 关闭/详情完整/改名校验/归档二次确认/归档列表恢复与刷新/动态 CSS 与 reduced-motion。
+- 旧测试全部保持通过（`test-v07.mjs` 既有不自动退出，用 `timeout` 运行）。
+- 隔离真实宿主副本 + 真实无头 Chrome E2E（临时 DSH_HOME、隔离端口 3109、不触碰真实 3081/真实数据）证据见角色工作区 `delivery-v10/`（verification.md、截图、脚本）。

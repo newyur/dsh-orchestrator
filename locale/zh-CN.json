@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AI 项目指挥台 · 主从调度台",
-    "description": "v0.9.1 AI 项目指挥台：负责人优先组织视图、固定专家身份与每项目线程、项目完成/终止/追加内容、按负责人新建项目，高级赛博朋克 HUD 视觉；保留 v0.8 全部功能。"
+    "description": "v1.0.0 AI 项目指挥台：归档级联隐藏与恢复、空壳负责人隐藏、图标化极简负责人卡与浮窗、负责人名=DSH 会话标题（改名=重命名原生会话）、更干净克制的动态赛博朋克 HUD；保留 v0.9 全部功能。"
   },
   "panel": {
     "title": "项目",
@@ -27,6 +27,10 @@
     "complete": "完成项目",
     "terminate": "终止项目",
     "newLead": "新建负责人",
-    "selectOwner": "交给哪位负责人"
+    "selectOwner": "交给哪位负责人",
+    "renameLead": "负责人改名（= DSH 会话标题）",
+    "archiveLead": "归档负责人",
+    "archivedLeads": "已归档负责人",
+    "restoreLead": "恢复负责人"
   }
 }
