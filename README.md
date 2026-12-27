@@ -1,6 +1,6 @@
-# DSH Orchestrator · v1.1.1 AI 项目指挥台（单岗位常驻成员会话 · 侧栏只隐藏归档项 · 归档级联隐藏 · 极简图标负责人卡 · 顶层浮窗 · 动态赛博 HUD）
+# DSH Orchestrator · v1.1.2 AI 项目指挥台（单岗位常驻成员会话 · 侧栏只隐藏归档项 · 归档级联隐藏 · 极简图标负责人卡 · 顶层浮窗 · 动态赛博 HUD）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.1.1**（v1.1.1 侧栏只隐藏已归档/已退役/隐藏项，未归档子会话与角色工作区默认显示；见第 18 节。v1.1.0 单岗位常驻成员会话、成员口径与迁移清理脚本见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.1.2**（v1.1.2 修复 pendingMemberRenames 在成员非 live 时不执行的问题：宿主启动/在线 reconcile 自动 resume → 原生 sessionTitle.rename → 校验并清空 pending，失败保留并退避重试；见第 19 节。v1.1.0 单岗位常驻成员会话、成员口径与迁移清理脚本见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -330,3 +330,11 @@ node test-v10-client.mjs
 - **实现**：`computeSidebarHidden` 以 `archivedLeads` + 会话/工作区自身 `archived`/`hidden`/`retiredAt` 标志为准，只有有效负责人（`summary.leads` 或回退：未归档且有项目的负责人）之外的 coordinator 才隐藏；未归档 worker（不论常驻或旧线程、是否有项目）一律可见。`summary.workspaces` 增加 `archived/hidden/retiredAt` 透传。
 - **开关**：`SHOW_ARCHIVED_KEY = dsh-orchestrator.showArchivedHidden`，`readShowArchivedHidden/writeShowArchivedHidden/onShowArchivedHidden`；旧 `SHOW_INTERNAL_KEY/readShowInternal/...` 保留为别名；面板文案改为「显示已归档/隐藏项（归档负责人 / 旧会话）」并列出当前隐藏的旧会话/旧工作区数量；默认关闭（=隐藏归档项），开启后归档/隐藏项恢复显示。
 - **测试**：`test-v11-client.mjs`（63 断言）新增回归：5 常驻成员与角色工作区不在 hide CSS；隐藏集合只含 archived/retired/legacy/隐藏在项；开关只控制归档隐藏项、默认关、开=移除样式、关=重新注入；full-state 回退与面板文案。全量旧测试通过（`test-v07.mjs` 用 timeout）。
+
+## 19. v1.1.2 pendingMemberRenames 在成员非 live 时也能完成原生标题改名
+
+- **根因**：v1.1.0 的离线迁移把常驻成员改名写入 `pendingMemberRenames`，但 v1.1.1 的在线 reconcile 只在成员会话已 live 时调用 `ctx.sessionTitle.rename`，宿主重启后常驻成员均处于离线，导致 3 条 pending 永不执行、原生侧栏仍显示旧名。
+- **修复**：`ensureMigrationSeats()` 的 pending 循环在成员非 live 时通过 `ctx.agents.resume({ resumeSessionId })` 临时载入会话（不新建会话、不改归属/项目/任务引用、不发起任何任务轮次），调用原生 `ctx.sessionTitle.rename` 后校验标题一致，再同步 `state.sessions[sid].name` 与 `state.entities.sessions[sid].title`、清空对应 pending 并记审计 `resident-member-renamed`，最后 `dispose()` 释放临时句柄恢复离线。
+- **健壮性**：无效条目/已不存在的会话记录自动清理；成员已失联(lost)跳过；改名或 resume 失败保留 pending，并在内存中按 1.5s 起指数退避（上限 120s）重试，明确日志 `resident rename failed/resume failed`，幂等不重复改名；会话已 live 时直接改名不 resume。
+- **测试与验证**：test-v11 新增 T6（非 live 重启后自动 resume+改名+清 pending、归属/任务/项目不变、dispose 后离线、再次重启不重复）与 T7（原生改名失败保留 pending 并退避重试成功）；`test-v101` 版本一致性检查通过；隔离真实副本验证见 `delivery-v11-2/verification.md`（5 条常驻成员原生标题全部正确、pendingMemberRenames=0）。
+- **部署应用**：更新插件后正常重启宿主即可，启动后 reconcile 会自动完成所有 pending 项；也可用 `delivery-v11-2/scripts/` 中的验证脚本核对。真实 3081 的本次应用由后续部署任务执行。

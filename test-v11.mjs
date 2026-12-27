@@ -378,5 +378,88 @@ const residentWorkers = (st) => Object.values(st.sessions).filter((s) => s && s.
   console.log('T5 isolation ok')
 }
 
+// ---------- T6: v1.1.2 pendingMemberRenames 在成员非 live 时启动 reconcile 也完成原生改名并清空 ----------
+{
+  const w = await freshWorld('t6')
+  const p = await mkProject(w.world, w.coord, '待改名项目')
+  const t = await dispatchTask(w.world, w.coord, p.id, '研发任务', { roleRef: 'researcher' })
+  const sid = t.sessionId; equal(t.worker && t.worker.id, sid, 't6 worker live')
+  await acceptTask(w.world, w.coord, t)
+  const st0 = readState(w.dataDir); const rec0 = st0.sessions[sid]
+  ok(rec0 && rec0.kind === 'worker' && rec0.ownerLeadId, 't6 worker rec with owner')
+  const wsRec = st0.workspaces[rec0.workspaceId]
+  const beforeTasks = JSON.stringify(st0.tasks); const beforeProj = JSON.stringify(st0.projects)
+  w.world.unload()
+  // 模拟宿主重启：成员会话不在 live 列表，但 state 里有 pendingMemberRenames
+  const stx = readState(w.dataDir)
+  stx.sessions[sid].name = '〔调研〕旧名·6席'
+  if (stx.entities && stx.entities.sessions && stx.entities.sessions[sid]) stx.entities.sessions[sid].title = '〔调研〕旧名·6席'
+  stx.pendingMemberRenames = [{ sessionId: sid, name: '负责人1 · 调研员' }]
+  writeState(w.dataDir, stx)
+  const w2 = new World()
+  w2.createWorkspace(path.join(w.dir, 'main'), '主区')
+  const role2 = w2.createWorkspace(wsRec.diskPath, wsRec.name); equal(role2.id, wsRec.id, 't6 workspace id restored in order')
+  w2.ensureSession(sid, { preset: 'ptc' }); w2.sessions.get(sid).header.title = '〔调研〕旧名·6席'
+  let resumeCount = 0; const origResume = w2.resumeAgent.bind(w2); w2.resumeAgent = async (opts) => { if (opts && opts.resumeSessionId === sid) resumeCount++; return origResume(opts) }
+  w2.load(w.dataDir)
+  await until(() => readState(w.dataDir).pendingMemberRenames.length === 0, 't6 pending cleared on restart', 8000)
+  const nativeTitle = w2.sessions.get(sid).header.title
+  equal(nativeTitle, '负责人1 · 调研员', 't6 native sessionTitle updated')
+  ok(resumeCount === 1, 't6 resumed exactly once: ' + resumeCount)
+  ok(!w2.agents.has(sid), 't6 resumed agent disposed after rename (back offline)')
+  await new Promise((r) => setTimeout(r, 700))
+  ok(resumeCount === 1, 't6 no repeated resume after pending cleared')
+  const st1 = readState(w.dataDir); const rec1 = st1.sessions[sid]
+  equal(rec1.name, '负责人1 · 调研员', 't6 state rec name updated')
+  equal(rec1.ownerLeadId, rec0.ownerLeadId, 't6 ownerLeadId preserved'); equal(rec1.roleRef || rec0.roleRef, rec0.roleRef, 't6 roleRef preserved'); equal(rec1.kind, 'worker', 't6 kind preserved')
+  equal(rec1.workspaceId, rec0.workspaceId, 't6 workspace preserved')
+  if (st1.entities && st1.entities.sessions && st1.entities.sessions[sid]) equal(st1.entities.sessions[sid].title, '负责人1 · 调研员', 't6 entity title updated')
+  equal(st1.projects[p.id].id, p.id, 't6 project kept'); equal(st1.projects[p.id].status, 'in_progress', 't6 project status untouched'); equal(st1.projects[p.id].ownerSessionId, w.coord.id, 't6 project owner untouched'); equal(st1.projects[p.id].title, '待改名项目', 't6 project title untouched')
+  equal(st1.tasks[t.taskId].status, 'completed', 't6 task status untouched')
+  equal(Object.values(st1.sessions).filter((s) => s && s.kind === 'worker' && !s.retiredAt).length, 1, 't6 no new worker session created')
+  ok(st1.audit && st1.audit.some((a) => a.action === 'resident-member-renamed'), 't6 audit recorded')
+  w2.unload()
+  // 再次重启：pending 已空，不应再 resume 或改标题
+  const w3 = new World(); w3.createWorkspace(path.join(w.dir, 'main'), '主区'); w3.createWorkspace(wsRec.diskPath, wsRec.name); w3.ensureSession(sid, { preset: 'ptc' }); w3.sessions.get(sid).header.title = '负责人1 · 调研员'
+  let resume3 = 0; w3.resumeAgent = async (opts) => { if (opts && opts.resumeSessionId === sid) resume3++; throw new Error('should not resume') }
+  w3.load(w.dataDir); await new Promise((r) => setTimeout(r, 600))
+  equal(resume3, 0, 't6 idempotent: no resume when pending empty')
+  equal(readState(w.dataDir).pendingMemberRenames.length, 0, 't6 still empty')
+  w3.unload()
+  console.log('T6 pending rename on restart ok')
+}
+
+// ---------- T7: v1.1.2 原生改名失败保留 pending、退避重试并最终成功 ----------
+{
+  const w = await freshWorld('t7')
+  const p = await mkProject(w.world, w.coord, '失败重试项目')
+  const t = await dispatchTask(w.world, w.coord, p.id, '执行任务', { roleRef: 'researcher' })
+  const sid = t.sessionId; await acceptTask(w.world, w.coord, t)
+  const st0 = readState(w.dataDir); const wsRec = st0.workspaces[st0.sessions[sid].workspaceId]
+  w.world.unload()
+  const stx = readState(w.dataDir)
+  stx.sessions[sid].name = '旧席名'
+  stx.pendingMemberRenames = [{ sessionId: sid, name: '负责人1 · 调研员' }]
+  writeState(w.dataDir, stx)
+  const w2 = new World(); w2.createWorkspace(path.join(w.dir, 'main'), '主区'); w2.createWorkspace(wsRec.diskPath, wsRec.name)
+  w2.ensureSession(sid, { preset: 'ptc' }); w2.sessions.get(sid).header.title = '旧席名'
+  const origRename = w2.services.sessionTitle.rename
+  let renameCalls = 0; let failOnce = 1
+  w2.services.sessionTitle.rename = (session, title) => { if (session && session.id === sid) { renameCalls++; if (failOnce > 0) { failOnce--; throw new Error('mock native rename busy') } } return origRename(session, title) }
+  w2.load(w.dataDir)
+  await until(() => renameCalls === 1, 't7 first native rename attempted', 6000)
+  await new Promise((r) => setTimeout(r, 300))
+  equal(readState(w.dataDir).pendingMemberRenames.length, 1, 't7 pending kept after native failure')
+  equal(readState(w.dataDir).sessions[sid].name, '旧席名', 't7 state name unchanged after failure')
+  equal(w2.sessions.get(sid).header.title, '旧席名', 't7 native title unchanged after failure')
+  await until(() => readState(w.dataDir).pendingMemberRenames.length === 0, 't7 retry eventually succeeds', 10000)
+  equal(renameCalls, 2, 't7 native rename retried exactly once more')
+  equal(w2.sessions.get(sid).header.title, '负责人1 · 调研员', 't7 native title updated after retry')
+  equal(readState(w.dataDir).sessions[sid].name, '负责人1 · 调研员', 't7 state name updated after retry')
+  ok(!w2.agents.has(sid) || w2.agents.get(sid).session.header.title === '负责人1 · 调研员', 't7 live agent title consistent')
+  w2.unload()
+  console.log('T7 pending rename failure backoff/retry ok')
+}
+
 console.log('test-v11 passed, assertions: ' + passed)
 process.exit(0)

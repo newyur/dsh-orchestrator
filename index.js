@@ -455,6 +455,7 @@ export function apply(ctx, config = {}) {
   let stopped = false
   let delivering = false
   let migrationSeatsRunning = false
+  const pendingRenameBackoff = new Map()
   let scheduling = false
   let dispatchQueue = Promise.resolve()
   const runtime = new Map()
@@ -1306,17 +1307,48 @@ export function apply(ctx, config = {}) {
       }
       for (const item of renames.slice()) {
         if (stopped) return
-        const rec = item && item.sessionId ? state.sessions[item.sessionId] : null
-        if (!rec) { state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item); continue }
-        const ag = ctx.agents.get(item.sessionId)
-        if (!ag || !ag.session || !ctx.sessionTitle || typeof ctx.sessionTitle.rename !== 'function') continue
-        rec.name = item.name; rec.locked = false
-        try { await ctx.sessionTitle.rename(ag.session, item.name) } catch (e) { warn('resident rename failed', item.sessionId, e && e.message || String(e)); continue }
-        rec.name = item.name; rec.updatedAt = now()
-        try { const p = state.entities && state.entities.sessions && state.entities.sessions[item.sessionId]; if (p) { p.title = item.name; p.updatedAt = now() } } catch { /* absent */ }
-        state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item)
-        audit('resident-member-renamed', item.sessionId + ' → ' + item.name)
-        save()
+        if (!item || typeof item !== 'object' || !item.sessionId || !item.name) { state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item); continue }
+        const sid = item.sessionId; const rec = state.sessions[sid]
+        if (!rec) { state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item); pendingRenameBackoff.delete(sid); continue }
+        if (rec.lost) continue
+        if (!ctx.sessionTitle || typeof ctx.sessionTitle.rename !== 'function') continue
+        const bt = pendingRenameBackoff.get(sid)
+        if (bt && bt.nextAt > Date.now()) continue
+        const attempt = (bt ? bt.attempts : 0) + 1
+        const nextDelay = () => Math.min(120000, 1500 * Math.pow(2, attempt - 1))
+        let live = ctx.agents.get(sid); let handle = null
+        if (!live || !live.session) {
+          if (typeof ctx.agents.resume !== 'function') { pendingRenameBackoff.set(sid, { attempts: attempt, nextAt: Date.now() + 30000 }); warn('resident rename pending: agents.resume 不可用', sid); continue }
+          try {
+            const resumed = await ctx.agents.resume({ resumeSessionId: sid })
+            if (resumed) { handle = resumed; live = resumed.agent || ctx.agents.get(sid) }
+          } catch (e) {
+            const wait = nextDelay(); pendingRenameBackoff.set(sid, { attempts: attempt, nextAt: Date.now() + wait })
+            warn('resident rename resume failed', sid, 'attempt=' + attempt, 'retryIn=' + wait + 'ms', e && e.message || String(e)); continue
+          }
+          live = live || ctx.agents.get(sid)
+        }
+        try {
+          if (stopped) return
+          if (!live || !live.session) throw new Error('会话载入后仍不可用')
+          const snap = await ctx.sessionTitle.rename(live.session, item.name)
+          let titleNow = ''
+          if (snap && typeof snap === 'object' && snap.title) titleNow = String(snap.title)
+          else if (typeof ctx.sessionTitle.get === 'function') { try { const cur = ctx.sessionTitle.get(live.session); titleNow = cur && cur.title ? String(cur.title) : '' } catch { /* optional */ } }
+          if (!titleNow) titleNow = String((live.session.header && live.session.header.title) || '')
+          if (titleNow && titleNow.trim() !== String(item.name).trim()) throw new Error('原生标题写入后不一致：' + titleNow)
+          rec.name = item.name; rec.locked = false; rec.updatedAt = now()
+          try { const p = state.entities && state.entities.sessions && state.entities.sessions[sid]; if (p) { p.title = item.name; p.updatedAt = now() } } catch { /* absent */ }
+          state.pendingMemberRenames = state.pendingMemberRenames.filter((x) => x !== item)
+          pendingRenameBackoff.delete(sid)
+          audit('resident-member-renamed', sid + ' → ' + item.name + (handle ? ' (native-resume)' : ''))
+          save()
+        } catch (e) {
+          const wait = nextDelay(); pendingRenameBackoff.set(sid, { attempts: attempt, nextAt: Date.now() + wait })
+          warn('resident rename failed', sid, 'attempt=' + attempt, 'retryIn=' + wait + 'ms', e && e.message || String(e))
+        } finally {
+          if (handle && typeof handle.dispose === 'function') { try { const pr = handle.dispose(); if (pr && typeof pr.catch === 'function') pr.catch((ee) => warn('resident rename dispose failed', sid, ee && ee.message || String(ee))) } catch (ee) { warn('resident rename dispose failed', sid, ee && ee.message || String(ee)) } }
+        }
       }
     } finally { migrationSeatsRunning = false }
   }
