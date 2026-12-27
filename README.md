@@ -1,6 +1,6 @@
-# DSH Orchestrator · v0.9.0 AI 项目指挥台（负责人优先组织视图 · 固定专家团队 · 完成/终止/追加 · 高级赛博朋克 HUD）
+# DSH Orchestrator · v0.9.1 AI 项目指挥台（负责人优先组织视图 · 固定专家团队 · 完成/终止/追加 · 高级赛博朋克 HUD）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.9.0**（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 13 节；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.9.1**（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -231,3 +231,21 @@ node test-v08-client.mjs
 - **兼容**：插件仍只有首页 + 高级管理两级；v0.7 全屏覆盖层/主面板/侧栏入口/会话头返回、发起新项目与修改项目表单、用户问题、专长提案、高级管理旧 tabs 全部保留；`test-v07.mjs` / `test-v07-client.mjs` 回归通过（仅按新标题更新断言）。
 
 源码：`index.js`（Host、状态机、投递、工具与守卫）、`entity-base.js`（档案与偏好）、`client.js`（Web 项目工作台与高级管理）、`cordis.patch.yml`（bundle 声明）。仓库不含用户状态、工作区产物、登录凭据或密钥。
+
+## 14. v0.9.0 / v0.9.1 负责人优先指挥台与弹窗浮层修复
+
+**v0.9.0（commit 1cb8b03）** 在 v0.8 之上新增：
+
+- **负责人优先组织视图**：工作台默认「负责人」视图（可一键切「全部项目」）。负责人 = 当前主工作区有效 coordinator 会话；每人显示去重后的名字、职责、状态（等你决定/处理中/空闲/异常）、名下项目数与进度、下属固定专家数与当前摘要。点卡片进入负责人详情：职责、打开负责人会话、新建项目（预选该负责人）、下属专家卡、负责项目列表。
+- **固定专家身份与每项目线程**：专家按 lead + specialtyRef 跨项目聚合成同一个人（名字不带「· N席」，职责取专长 instructions / 角色职责、可展开看全）；同一项目仍各用独立 DSH 会话线程，不跨项目复用聊天。项目卡与作战室的团队成员列出全部已分配专家（含仅有完成任务、当前待命的成员），不再因为空闲显示「暂无成员」；只有从未分配过专家的项目才显示暂无成员。
+- **项目完成 / 终止**：项目卡与作战室对进行中/暂停项目提供「完成」「终止」。完成仅在无未结束任务（openTaskCount=0）时可用，否则禁用并在按钮与卡片上写明还有几个未结束任务；确认后 project.status=done 并记录 completedAt 与审计。终止需勾选危险确认：项目标 cancelled、取消全部未结束任务并通知/停止运行中成员，保留全部历史与产物，不影响其他项目与负责人会话。已完成/已取消项目只读。
+- **按负责人新建项目与追加内容**：新建弹窗先选交给哪位现有负责人（或显式选「新建负责人」走 v0.7 流程），默认不新建 lead 会话；后端 action `createProjectForLead` 在现有负责人名下建项目并向其会话投递初始消息（失败回滚）。进行中项目的「追加内容」经 `appendProjectInstruction` 写入项目 update/audit 并向负责人会话发送「项目名 + 追加内容 + 请更新计划与安排」，不新建 lead/worker、不自动下发任务。
+- **高级赛博朋克 HUD**：深黑/深空蓝底 + 霓虹青/电子紫/品红点缀、网格与扫描线纹理、切角面板与细发光描边、等宽字体英文小标签、mono tabular KPI；状态灯呼吸、进度条能量感；切换栏、弹窗、抽屉、空/加载态统一风格；尊重 prefers-reduced-motion；390px 窄屏无横向溢出；独立于 DSH 亮色主题，切回原生恢复原样。高级管理沿用原风格。
+- 后端 summary 新增轻量 `leads`（id/name/duty/state/lost/lostReason/counts/projects/experts）、项目的 `team`（全部已分配专家 + 成员任务线程）与 `owner` 等字段，旧字段兼容；旧数据（跨项目 worker、frozen/lost、缺 roleCard/specialty、旧 lead）容错显示不崩溃。
+
+**v0.9.1（弹窗浮层修复）** 修复真实宿主验收发现的问题：`.orch-modal-backdrop` 在 v0.8 重做 CSS 时丢失了基础定位规则，导致新建 / 修改 / 追加 / 完成 / 终止弹窗按普通文档流渲染在页面底部或视口之外。现补回：
+
+- `.ov8 .orch-modal-backdrop { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:24px 12px; overflow:auto; background; backdrop-filter; z-index:70 }`（全屏遮罩 + 居中浮层）；
+- `.ov8 .orch-modal { width:100%; max-width:620px; max-height:calc(100vh - 48px)/calc(100dvh - 48px); overflow:auto; overscroll-behavior:contain; padding:18px 20px }`（弹窗内容可滚动）；
+- 640px 以下媒体查询：遮罩 padding 12px 8px、弹窗 max-height 与 padding 收紧，移动端居中可见且可滚动；
+- `test-v09-client.mjs` 新增第 14 组 CSS 回归断言（解析 V9_CSS 规则块，要求 backdrop 为 fixed/inset:0/flex 居中/overflow:auto，modal 有 max-width/max-height/overflow:auto，并覆盖 640px 媒体查询），可抓住本次缺陷。项目作战室抽屉 `.ov8-room-backdrop` 原本就是 `position:fixed; inset:0`，已复查通过。

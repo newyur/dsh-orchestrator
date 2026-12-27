@@ -412,5 +412,44 @@ assert(T.V9_CSS.includes('prefers-reduced-motion: reduce'), 'reduced motion medi
 assert(wb().includes('overflow-x:clip'), 'no horizontal overflow guard in workbench css')
 assert(!wb().includes('prefers-color-scheme: light'), 'workbench dark theme is independent of light color scheme')
 
+
+// ---- 14. v0.9.1 弹窗浮层回归：backdrop fixed 全屏居中 + modal 可滚动 + 移动端可见 ----
+{
+  const cssText = T.V9_CSS.replace(/\s+/g, ' ')
+  const rules = []
+  const re = /([^{}]+)\{([^{}]*)\}/g
+  let mm
+  while ((mm = re.exec(cssText))) rules.push({ sel: mm[1].trim(), body: mm[2].trim() })
+  const rulesOf = (sel) => rules.filter((r) => r.sel.split(',').map((s) => s.trim()).includes(sel))
+  const decl = (body, prop) => { const m = body.match(new RegExp('(?:^|;)\\s*' + prop.replace(/-/g, '\\-') + '\\s*:\\s*([^;]+)')); return m ? m[1].trim() : '' }
+  const bdRules = rulesOf('.ov8 .orch-modal-backdrop')
+  assert(bdRules.length >= 1, 'modal backdrop rule present in V9_CSS')
+  const bdTop = bdRules[0].body
+  eq(decl(bdTop, 'position'), 'fixed', 'modal backdrop is position:fixed (v0.9.1 regression: modal must be an overlay)')
+  assert(/inset\s*:\s*0/.test(bdTop), 'modal backdrop covers the viewport (inset:0)')
+  eq(decl(bdTop, 'display'), 'flex', 'modal backdrop is a flex container')
+  eq(decl(bdTop, 'align-items'), 'center', 'modal backdrop centers vertically')
+  eq(decl(bdTop, 'justify-content'), 'center', 'modal backdrop centers horizontally')
+  eq(decl(bdTop, 'overflow'), 'auto', 'modal backdrop can scroll on short viewports')
+  assert(decl(bdTop, 'padding') !== '', 'modal backdrop has padding')
+  eq(decl(bdTop, 'z-index'), '70', 'modal backdrop sits above project room drawer (z-index 55)')
+  assert(decl(bdTop, 'background') !== '' && /backdrop-filter/.test(bdTop), 'modal backdrop keeps dark/blur styling')
+  assert(!bdRules.some((r) => /position\s*:\s*(static|absolute|relative)/.test(r.body)), 'no later rule overrides backdrop position away from fixed')
+  const mdRules = rulesOf('.ov8 .orch-modal')
+  assert(mdRules.length >= 1, 'modal dialog rule present in V9_CSS')
+  const mdTop = mdRules[0].body
+  eq(decl(mdTop, 'width'), '100%', 'modal dialog width:100%')
+  eq(decl(mdTop, 'max-width'), '620px', 'modal dialog max-width 620px')
+  assert(/max-height\s*:\s*calc\(100dvh - 48px\)/.test(mdTop), 'modal dialog capped to viewport height (100dvh)')
+  eq(decl(mdTop, 'overflow'), 'auto', 'modal dialog content scrolls when taller than viewport')
+  assert(decl(mdTop, 'padding') !== '', 'modal dialog has padding')
+  assert(decl(mdTop, 'box-sizing') === 'border-box', 'modal dialog is border-box so padding never widens it past viewport')
+  const i640 = T.V9_CSS.lastIndexOf('@media (max-width: 640px)')
+  assert(i640 >= 0, 'mobile 640px media query present')
+  const media640 = T.V9_CSS.slice(i640)
+  assert(/\.ov8 \.orch-modal-backdrop \{ padding:12px 8px; \}/.test(media640), 'mobile modal backdrop padding tightened')
+  assert(/\.ov8 \.orch-modal \{ max-height:calc\(100vh - 24px\); max-height:calc\(100dvh - 24px\); padding:14px 12px; \}/.test(media640), 'mobile modal dialog max-height/padding tightened')
+}
+
 console.log('test-v09-client passed, assertions: ' + passed)
 process.exit(0)
