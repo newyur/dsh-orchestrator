@@ -134,7 +134,7 @@ assert(!/[A-Za-z]/.test('负责人节点'), 'sanity')
 // ---- 3. Workbench default leads view ----
 let html = wb()
 assert(findAll(wbNode(), (n) => n.props && n.props['data-orch'] === 'workbench').length === 1, 'workbench root rendered')
-assert(html.includes('位 · 等你决定') && !html.includes('负责人 · 指挥节点'), 'leads section title (v1.0 clean header)')
+assert(html.includes('有效负责人') && html.includes('全部项目') && html.includes('等你决定') && !html.includes('位 · 等你决定') && !html.includes('负责人 · 指挥节点'), 'leads section header dedupe (v1.0.1: totals in HUD, no duplicate count)')
 assert(html.includes('＋ 发起新项目'), 'primary CTA new project')
 assert(byHook('view-tabs').length === 1, 'view tabs rendered')
 assert(byHook('lead-card').length === 2, 'two lead cards rendered')
@@ -164,7 +164,7 @@ assert(byHook('append-project').length >= 2 && byHook('complete-project').length
 // back to leads
 await click(byHook('view-tabs')[0].children.find((c) => c.props && c.props['data-orch-view'] === 'leads'))
 html = wb()
-assert(html.includes('位 · 等你决定') && byHook('lead-card').length === 2, 'switching back restores leads view')
+assert(html.includes('有效负责人') && html.includes('＋ 发起新项目') && byHook('lead-card').length === 2, 'switching back restores leads view')
 
 // ---- 4. lead detail ----
 const leadCardA = byHook('lead-card')[0]

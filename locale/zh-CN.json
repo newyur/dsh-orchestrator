@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AI 项目指挥台 · 主从调度台",
-    "description": "v1.0.0 AI 项目指挥台：归档级联隐藏与恢复、空壳负责人隐藏、图标化极简负责人卡与浮窗、负责人名=DSH 会话标题（改名=重命名原生会话）、更干净克制的动态赛博朋克 HUD；保留 v0.9 全部功能。"
+    "description": "v1.0.1 AI 项目指挥台：归档级联隐藏与恢复、空壳负责人隐藏、图标化极简负责人卡与顶层 portal 浮窗（翻转/夹紧/移动抽屉，不再被遮挡）、负责人名=DSH 会话标题（改名=重命名原生会话）、更大气精致的动态赛博朋克 HUD；保留 v0.9 全部功能。"
   },
   "panel": {
     "title": "项目",
@@ -9,7 +9,7 @@
   },
   "workbench": {
     "title": "AI 项目指挥台",
-    "subtitle": "谁在负责 · 谁在干活 · 卡在哪一步，一眼看清",
+    "subtitle": "项目 · 负责人 · 专家 · 实时协同",
     "decide": "需要你决定",
     "projects": "我的项目",
     "finished": "已完成",
@@ -31,6 +31,11 @@
     "renameLead": "负责人改名（= DSH 会话标题）",
     "archiveLead": "归档负责人",
     "archivedLeads": "已归档负责人",
-    "restoreLead": "恢复负责人"
+    "restoreLead": "恢复负责人",
+    "hudLeads": "有效负责人",
+    "hudProjects": "全部项目",
+    "hudActive": "进行中",
+    "hudWaiting": "等你决定",
+    "hudTag": "指挥中枢 · 在线"
   }
 }
