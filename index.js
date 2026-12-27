@@ -178,6 +178,8 @@ function normalize(raw) {
   if (!s.archivedLeadOverrides || typeof s.archivedLeadOverrides !== 'object' || Array.isArray(s.archivedLeadOverrides)) s.archivedLeadOverrides = {}
   if (!Array.isArray(s.pendingResidentSeats)) s.pendingResidentSeats = []
   if (!Array.isArray(s.pendingMemberRenames)) s.pendingMemberRenames = []
+  // v1.2：普通/孤儿资源的逻辑收编（仅展示归属，不进入权限/任务系统）。
+  if (!s.linkedResources || typeof s.linkedResources !== 'object' || Array.isArray(s.linkedResources)) s.linkedResources = {}
   s.version = STATE_VERSION
   return s
 }
@@ -355,7 +357,7 @@ export function deriveLeads(input = {}) {
     const projectsOut = []
     // v1.1 单岗位常驻会话：成员 = 该负责人名下真实常驻成员会话（ownerLeadId 归属），一个岗位只有一条会话，跨项目复用。
     const ownerLeadOf = (r) => r.ownerLeadId || (r.parentSessionId && sMap[r.parentSessionId] && sMap[r.parentSessionId].kind === 'coordinator' ? r.parentSessionId : null)
-    const resident = Object.values(sMap).filter((r) => r && r.kind === 'worker' && ownerLeadOf(r) === id && !r.retiredAt)
+    const resident = Object.values(sMap).filter((r) => r && r.kind === 'worker' && ownerLeadOf(r) === id && !r.retiredAt && !r.archived)
     const activeStatusOf = (sid) => {
       const active = (input.tasks || []).filter((t) => t && t.sessionId === sid && ['queued', 'waiting', 'running', 'blocked', 'needs_report', 'submitted', 'interrupted'].includes(t.status))
       let best = null
@@ -385,6 +387,8 @@ export function deriveLeads(input = {}) {
       if (p.lastActivityAt && String(p.lastActivityAt) > String(lastActivityAt || '')) lastActivityAt = p.lastActivityAt
       projectsOut.push({ id: p.id, title: p.title, status: p.status, state: p.state || '', stateLabel: p.stateLabel || '', stuck: p.stuck || null, waiting: w, counts: { total: myTasks.length, completed, cancelled, active: active > 0 ? active : 0 }, updatedAt: p.updatedAt || null, lastActivityAt: p.lastActivityAt || null, teamSize: Array.isArray(p.team) ? p.team.length : 0, ownerSessionId: id })
       for (const m of (Array.isArray(p.team) ? p.team : [])) {
+        const mRec = m.sessionId ? sMap[m.sessionId] : null
+        if (mRec && (mRec.archived || mRec.retiredAt)) continue
         const spRef = m.specialtyRef || null
         const key = id + ':' + (spRef || ('role:' + (m.roleRef || '') + ':' + (m.name || '')))
         const sp = spRef ? (specialties[spRef] || null) : null
@@ -1357,6 +1361,8 @@ export function apply(ctx, config = {}) {
     const archived = new Set(archivedSessionIds())
     for (const rec of Object.values(state.sessions)) {
       if (!rec || rec.kind === 'retired' || rec.kind === 'legacy') continue
+      if (rec.creating) continue
+      if (rec.archived) continue
       let nativeTitle = ''
       try { const ag = ctx.agents.get(rec.id); nativeTitle = ag && ag.session && ag.session.header && ag.session.header.title ? String(ag.session.header.title) : '' } catch { /* offline */ }
       const ws = getWorkspace(rec.workspaceId)
@@ -1376,6 +1382,14 @@ export function apply(ctx, config = {}) {
           } else if (task.parentSessionId === rec.id && ['queued', 'waiting'].includes(task.status)) {
             task.lostBlocked = true; task.queueReason = '负责会话已失联（' + reason + '），相关任务已隔离暂停'; task.updatedAt = now()
           }
+        }
+      }
+      // v1.1.3: auto-heal false-positive session-detached lost records once the native session is live/attached
+      if (!reason && rec.lost && rec.lostReason === 'session-detached' && (ctx.agents.get(rec.id) || (Array.isArray(ws.sessionIds) && ws.sessionIds.includes(rec.id)))) {
+        rec.lost = false; rec.lostAt = undefined; rec.lostReason = undefined; rec.restoredAt = now(); rec.updatedAt = now(); touched = true
+        audit('session-restored', rec.id + ' ' + rec.name + ' auto: native session attached')
+        for (const task of Object.values(state.tasks)) {
+          if ((task.sessionId === rec.id || task.parentSessionId === rec.id) && task.lostBlocked) { task.lostBlocked = undefined; task.queueReason = undefined; task.updatedAt = now() }
         }
       }
       if (nativeTitle && !rec.locked && nativeTitle !== rec.name) {
@@ -1986,6 +2000,7 @@ export function apply(ctx, config = {}) {
       const target = state.sessions[requestedSessionId]
       if (!target) throw new Error('指定的成员会话不存在：' + requestedSessionId)
       if (target.kind !== 'worker') throw new Error('目标不是执行成员会话')
+      if (target.archived) throw new Error('目标成员会话已归档/停用，不能复用；请省略 sessionId 由调度台复用常驻成员')
       if (target.lost) throw new Error('目标成员会话已失联：请先恢复原件或显式退役，不能复用')
       if (target.frozen) throw new Error('目标成员会话已冻结（' + (target.frozenReason || '旧会话无项目归属') + '），不能复用；请省略 sessionId 由调度台复用常驻成员')
       if (workerOwnerLeadOf(target) !== parent.id) throw new Error('目标成员会话属于其他负责人或已无归属，不能跨负责人调用；请省略 sessionId 由调度台复用你名下该专长的常驻成员')
@@ -2000,12 +2015,12 @@ export function apply(ctx, config = {}) {
     const ensured = await ensureRoleWorkspace(caller, roleKey, reason)
     const wsRec = ensured.wsRec
     // v1.1：单岗位常驻会话——按「负责人 + 专长 + 版本」复用同一条会话（跨项目复用；即使正忙也复用同一会话，由调度器排队，不再自动分身/加席）。
-    let sessionRec = (!(binding && binding.createNew) && seatsOf(wsRec.id, roleKey).find((s) => workerOwnerLeadOf(s) === parent.id && !s.lost && !s.retiredAt && !s.frozen && s.id !== excludeSessionId && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion)) || null
+    let sessionRec = (!(binding && binding.createNew) && seatsOf(wsRec.id, roleKey).find((s) => workerOwnerLeadOf(s) === parent.id && !s.archived && !s.lost && !s.retiredAt && !s.frozen && s.id !== excludeSessionId && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion)) || null
     let seatCreated = false
     if (!sessionRec) {
       // v1.1 修正：独立审查自审限制只在「该负责人该专长已有常驻席、且全部候选席都是被排除的原执行成员本人」时生效；
       // 不同角色/新专长尚无任何席时应正常建立首条常驻席（如 reviewer 审查 developer 的任务）。
-      if (excludeSessionId) { const sameSeats = seatsOf(wsRec.id, roleKey).filter((s) => workerOwnerLeadOf(s) === parent.id && !s.lost && !s.retiredAt && !s.frozen && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion); if (sameSeats.length > 0) throw new Error('该专长当前只有原执行成员本人可承接，独立审查不能由原执行成员自审；请改用其他专长成员') }
+      if (excludeSessionId) { const sameSeats = seatsOf(wsRec.id, roleKey).filter((s) => workerOwnerLeadOf(s) === parent.id && !s.archived && !s.lost && !s.retiredAt && !s.frozen && s.specialtyRef === specialtyRef && Number(s.specialtyVersion) === specialtyVersion); if (sameSeats.length > 0) throw new Error('该专长当前只有原执行成员本人可承接，独立审查不能由原执行成员自审；请改用其他专长成员') }
       const maxSeat = seatsOf(wsRec.id, roleKey).reduce((m, s) => Math.max(m, Number(s.seat) || 1), 0)
       sessionRec = await createWorkerSession(parent, wsRec, getWorkspace(wsRec.id), roleKey, maxSeat + 1, effort, binding)
       seatCreated = true
@@ -2120,7 +2135,7 @@ export function apply(ctx, config = {}) {
     const presetId = role.preset || state.preferences.presets.worker
     const presetRow = options.presets.find((x) => x.id === presetId && !x.broken)
     if (!presetRow) throw new Error('所选 DSH 预设当前不可用或损坏：' + String(presetId || '未选择') + '；请到调度台检查偏好设置/角色卡')
-    const rec = { id: sessionId, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
+    const rec = { id: sessionId, creating: true, lost: false, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[sessionId] = rec
     ensureEntitySessionRec(rec, wsRec.id)
     save()
@@ -2146,6 +2161,7 @@ export function apply(ctx, config = {}) {
     try { ctx.sessionTitle.rename(agent.session, name) } catch (e) { warn('title rename failed', sessionId, e && e.message || String(e)) }
     configureAgent(agent, rec)
     audit('seat-created', roleKey + '/' + seatNo + ' ' + name + ' ' + sessionId)
+    delete rec.creating; rec.updatedAt = now(); save()
     return rec
   }
   function authorizedTarget(caller, targetId, scope) {
@@ -3328,7 +3344,7 @@ export function apply(ctx, config = {}) {
     const statusCounts = {}
     for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
     const sessions = {}
-    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id], kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id] || !!rec.archived, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
     const workspaces = {}
     for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked, archived: !!wr.archived, hidden: !!wr.hidden, retiredAt: wr.retiredAt || null }
     const projects = {}
@@ -3356,6 +3372,14 @@ export function apply(ctx, config = {}) {
       if (pc <= 0) { hiddenLeads.push({ id: l.id, name: l.name, reason: 'empty', reasonLabel: '空壳负责人（0 个项目）', lost: !!l.lost, lostReason: l.lostReason || null, state: l.state, workspaceId: l.workspaceId || null }); continue }
       leads.push(l)
     }
+    // v1.2：给每位有效负责人附加逻辑收编的关联资源（仅展示，不进入权限/任务系统）。
+    const linkedAll = state.linkedResources || {}
+    for (const l of leads) {
+      const lk = linkedAll[l.id] || {}
+      l.linkedWorkspaces = Array.isArray(lk.workspaces) ? clone(lk.workspaces) : []
+      l.linkedSessions = Array.isArray(lk.sessions) ? clone(lk.sessions) : []
+      l.linkedUpdatedAt = lk.updatedAt || null
+    }
     const archivedLeads = Object.entries(archivedMap).map(([id, r]) => {
       const d = allLeads.find((l) => l.id === id) || null
       const srec = state.sessions[id] || null
@@ -3365,6 +3389,7 @@ export function apply(ctx, config = {}) {
         id, name, archivedAt: r.archivedAt || null, updatedAt: r.updatedAt || null,
         reason: r.reason || 'plugin', reasonLabel: r.reason === 'native' ? 'DSH 原生归档' : '插件归档',
         nativeArchived: !!r.nativeArchived,
+        mergedInto: r.mergedInto || null,
         projectIds: projs.map((p) => p.id), projectCount: projs.length,
         projects: projs.map((p) => ({ id: p.id, title: p.title || p.id, status: p.status, pausedByLeadArchive: !!p.pausedByLeadArchive })),
         cancelledTaskCount: (r.cancelledTaskIds || []).length,
@@ -3379,7 +3404,7 @@ export function apply(ctx, config = {}) {
       version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
       config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
       workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
-      specialties: specialtiesOut, leads, hiddenLeads, archivedLeads, roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
+      specialties: specialtiesOut, leads, hiddenLeads, archivedLeads, linkedResources: clone(linkedAll), roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
       leadWait: clone(state.leadWait), userQuestions: clone(openQuestions), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
     } }
   }

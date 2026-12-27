@@ -1,6 +1,6 @@
-# DSH Orchestrator · v1.1.2 AI 项目指挥台（单岗位常驻成员会话 · 侧栏只隐藏归档项 · 归档级联隐藏 · 极简图标负责人卡 · 顶层浮窗 · 动态赛博 HUD）
+# DSH Orchestrator · v1.2.0 AI 项目指挥台（主会话合并 · 三成员收缩 · 未归档资源逻辑收编 · 单岗位常驻成员会话）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.1.2**（v1.1.2 修复 pendingMemberRenames 在成员非 live 时不执行的问题：宿主启动/在线 reconcile 自动 resume → 原生 sessionTitle.rename → 校验并清空 pending，失败保留并退避重试；见第 19 节。v1.1.0 单岗位常驻成员会话、成员口径与迁移清理脚本见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **1.2.0**（v1.2.0 主会话合并为负责人1、成员收缩为研发员/调研员/执行员 3 名常驻成员、负责人2/3/空壳/多余成员/空 default 空会话归档、普通未归档工作区/会话与孤儿会话逻辑收编到负责人1；见第 20 节）（v1.1.2 修复 pendingMemberRenames 在成员非 live 时不执行的问题：宿主启动/在线 reconcile 自动 resume → 原生 sessionTitle.rename → 校验并清空 pending，失败保留并退避重试；见第 19 节。v1.1.0 单岗位常驻成员会话、成员口径与迁移清理脚本见第 17 节。v1.0.1 见第 16 节）（v1.0 归档级联隐藏、空壳过滤、图标化负责人卡+浮窗、负责人名=DSH 会话标题；见第 15 节。v1.0.1 浮窗遮挡修复与视觉升级见第 16 节）（在 0.7.0 项目工作台之上重做为 AI 项目指挥台 UI，见第 14 节 v0.9 与第 13 节 v0.8 说明；第 12 节保留 v0.7.0 工作台说明），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -338,3 +338,18 @@ node test-v10-client.mjs
 - **健壮性**：无效条目/已不存在的会话记录自动清理；成员已失联(lost)跳过；改名或 resume 失败保留 pending，并在内存中按 1.5s 起指数退避（上限 120s）重试，明确日志 `resident rename failed/resume failed`，幂等不重复改名；会话已 live 时直接改名不 resume。
 - **测试与验证**：test-v11 新增 T6（非 live 重启后自动 resume+改名+清 pending、归属/任务/项目不变、dispose 后离线、再次重启不重复）与 T7（原生改名失败保留 pending 并退避重试成功）；`test-v101` 版本一致性检查通过；隔离真实副本验证见 `delivery-v11-2/verification.md`（5 条常驻成员原生标题全部正确、pendingMemberRenames=0）。
 - **部署应用**：更新插件后正常重启宿主即可，启动后 reconcile 会自动完成所有 pending 项；也可用 `delivery-v11-2/scripts/` 中的验证脚本核对。真实 3081 的本次应用由后续部署任务执行。
+
+
+## 20. v1.2.0 主会话合并、三成员收缩与未归档资源逻辑收编
+
+- **唯一有效主负责人**：保留 dsh-能力扩展负责人1（session-31df92ce-fc0a-43ae-8495-24f4a6983acc）；负责人2（session-08cceb64-7d65-4b40-9fef-f53d8be6f3a1）与负责人3（session-92a22c05-0ecc-4ff8-b505-d5a41e86f104）名下全部项目的 ownerSessionId、相关任务的 parentSessionId 归并到负责人1（保留 project.mergedFrom、task.migratedFromSessionId 与审计 v12-project-merged / v12-task-parent-remapped）；项目/任务历史、原生 cwd 与聊天记录不动。
+- **负责人3 项目收尾**：负责人3 名下 7 个 in_progress 且任务全部完成的项目在迁移中置为 done（写 completedAt / completedBy: v12-unify / doneReason，审计 v12-project-done）。负责人2 名下 2 个 in_progress 项目保持原状态转交负责人1（其任务均已完成，由用户后续决定完成或继续）。
+- **归档**：负责人2、负责人3、空壳负责人（session-49f09508-21a3-48f2-a7ff-1547dca6b8c1，0 项目）进入 archivedLeads（reason: native，nativeArchived: true，mergedInto 指向负责人1 或 null，projectIds: [] 以避免恢复时污染负责人1项目）并写入原生 workspace.json 的 global.archivedSessionIds；不再出现在有效负责人列表/侧栏，可在「高级管理 → 已归档负责人」查看；不物理删除。
+- **成员收缩为 3 人**：保留常驻成员 研发员 2328db16-…、调研员 942c8df7-…、执行员 f38f04eb-…（ownerLeadId/parentSessionId → 负责人1，name 与实体标题改为简洁固定岗位名「研发员」「调研员」「执行员」；原生标题改名通过 pendingMemberRenames 在宿主启动/在线 reconcile 时由 ctx.sessionTitle.rename 完成）。负责人2·研发员 ff244447、负责人3·调研员 355bb92a、负责人2·调研员 9021dd71 置 archived: true 并加入原生 archivedSessionIds，记录保留不删除；其历史任务 sessionId 按 roleRef/specialtyRef 重映射：研发→2328db16、调研→942c8df7、执行→f38f04eb。allocateSeat 只复用未归档（且未失联/退役/冻结）的同专长成员，已归档成员永不再被分配。
+- **default-workspace 空会话归档**：default-workspace 中不在编排台账、无磁盘目录或原生文件无消息事件的会话（session-1121de58…、session-d6d73a8d…）加入原生 archivedSessionIds（审计 v12-empty-session-archived）；非空会话跳过。
+- **逻辑收编（linkedResources）**：新增持久字段 state.linkedResources[leadId] = { workspaces, sessions, updatedAt, note }。负责人1 的关联工作区：未归档、非主工作区、非 3 名成员所在角色工作区、非 default-workspace 的普通/角色工作区（perInfo、tool-use、〔编写〕内容编辑、〔审查〕审查）；关联会话：这些原生工作区中未归档且不在编排台账的已注册会话（可打开，openable: true）与未注册于 workspace.json、不在台账、未归档的孤儿会话目录（openable: false，标注「仅关联」）。仅展示归属，不进入权限/任务/成员系统，不移动原生会话、不改 cwd/权限/聊天记录。
+- **summary 扩展**：getSummary().leads[i] 增加 linkedWorkspaces / linkedSessions / linkedUpdatedAt，顶层增加 linkedResources；getPublicState() 透传 linkedResources。sessions.archived 兼容 rec.archived（被归档成员不再进入负责人卡/成员口径与派发）。
+- **前端**：负责人详情新增「关联资源 · 逻辑收编」区块（[data-orch=lead-linked]）：关联工作区列（名称、路径、原生/虚拟角色、会话数、仅关联标签）与关联会话列（可打开会话调用原生 openSession；孤儿/不可打开项显示「仅关联」）；浮窗/首页/全部项目/侧栏隐藏逻辑保持 v1.1 行为（归档负责人/归档成员/空壳隐藏，未归档 3 名成员与其角色工作区、普通用户工作区默认显示）。
+- **迁移脚本**：delivery-v12/scripts/v12-unify.mjs（含 --help）。默认 dry-run（只读，--plan <file> 输出计划 JSON）；--apply --confirm 才写入：先备份 state.json / state.json.bak / workspace.json / session_auto_resume.json 到 --backup <dir>（默认 <stateDir>/v12-backup-<时间戳>，含 sha256 清单）→ 原子写（.v12tmp 写后回读再 rename）→ verifyApplied 不变量校验 → 失败自动回滚原字节；幂等（再次执行为 alreadyUnified: true / applied: false）。safetyViolations 非空时拒绝应用（退出码 4）。
+- **测试**：test-v12.mjs（v1.2 关联资源透传、归档成员不复活/不进入成员口径、合并负责人恢复不改项目、reconcile 跳过归档）、test-v12-reconcile-race.mjs（v1.1.3 会话失联竞态与自动恢复回归）与 test-v12-client.mjs（locale/README 版本与关联资源键、关联资源区块 CSS 与 V9LeadDetail 渲染/空态/仅关联标签），旧测试全部通过（test-v07.mjs 已知退出不返回，用 timeout 运行）；迁移脚本 v12-unify.mjs 的 dry-run/--apply/幂等/保护校验在隔离副本执行并验证（见 delivery-v12/migration-plan.json 与 delivery-v12/verification.md）。
+- **隔离验证**：复制真实 DSH_HOME 到隔离目录并运行 v12-unify.mjs --apply，校验 1 负责人 / 29 项目 / 3 常驻成员 / 归档负责人 4 条（含旧 0478f212）/ 3 多余成员归档 / 7 项目 done / 任务 70 条无新增悬挂 / pendingMemberRenames 3 条等待原生改名；隔离宿主 + 无头 Chrome 验证与截图见角色工作区 delivery-v12/verification.md。真实数据仅只读分析（delivery-v12/migration-plan.json），真实 3081 未动。

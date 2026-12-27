@@ -1459,6 +1459,17 @@ window.__ModuleLoader__.load({
 "@media (max-width:1160px) { .ov8 .ov10-lead-grid, .ov8 .ov10-lead-grid.is-two { grid-template-columns:repeat(2, minmax(0,420px)); justify-content:center; } }",
 "@media (max-width:700px) { .ov8 .ov8-wrap { padding:18px 14px 64px; } .ov8 .ov8-title { font-size:24px; } .ov8 .ov8-head { margin-bottom:14px; } .ov8 .ov8-head-actions { width:100%; gap:8px; } .ov8 .ov8-head-actions .ov8-btn { height:36px; padding:0 12px; font-size:12.5px; flex:1 1 auto; } .ov8 .ov11-topbar { gap:10px; margin-bottom:16px; } .ov8 .ov11-topbar .ov9-viewtabs { flex:1 1 100%; justify-content:center; } .ov8 .ov11-hud { width:100%; gap:0; flex-wrap:wrap; } .ov8 .ov11-hud-cell { flex:1 1 50%; padding:6px 10px; } .ov8 .ov11-hud-num { font-size:19px; } .ov8 .ov11-hud-label { font-size:11.5px; } .ov8 .ov10-lead-grid, .ov8 .ov10-lead-grid.is-two, .ov8 .ov10-lead-grid.is-one { grid-template-columns:minmax(0,1fr); } .ov8 .ov10-lead { min-height:0; padding:20px 18px 16px; border-radius:20px; } .ov8 .ov10-name { font-size:19px; } .ov8 .ov10-lead .ov8-avatar { width:50px; height:50px; border-radius:16px; font-size:19px; } .ov8 .ov10-stat-num { font-size:22px; } .ov8 .ov10-foot .ov8-btn { height:34px; font-size:12.5px; } .ov8 .ov9-detail-name { font-size:22px; } }",
 "@media (prefers-reduced-motion: reduce) { .ov8 .ov11-cta, .ov8 .ov11-hud-num, .ov8 .ov10-lead:hover, .ov8 .ov10-lead:focus-visible { animation:none !important; transform:none !important; } }",
+".ov12-linked-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; }",
+      ".ov12-linked-col { display:flex; flex-direction:column; gap:8px; padding:14px 16px; border-radius:16px; border:1px solid rgba(148,163,184,.12); background:linear-gradient(160deg, rgba(18,28,52,.66), rgba(9,14,28,.6)); min-width:0; }",
+      ".ov8 .ov12-linked-cap { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:#eaf6ff; letter-spacing:.3px; }",
+      ".ov8 .ov12-linked-count { display:inline-grid; place-items:center; min-width:22px; height:20px; padding:0 6px; border-radius:999px; font-size:11px; font-weight:600; color:#9fe8ff; background:rgba(34,211,238,.12); border:1px solid rgba(34,211,238,.22); }",
+      ".ov8 .ov12-link-item { display:flex; align-items:center; gap:10px; padding:9px 11px; border-radius:11px; border:1px solid rgba(148,163,184,.10); background:rgba(8,13,26,.5); min-width:0; color:#a9c6e8; }",
+      ".ov8 .ov12-link-body { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:2px; }",
+      ".ov8 .ov12-link-name { font-size:13px; color:#e8f4ff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
+      ".ov8 .ov12-link-meta { font-size:11px; color:#7f97b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
+      ".ov8 .ov12-link-tag { flex:0 0 auto; font-size:10.5px; color:#8aa2c4; padding:2px 7px; border-radius:999px; border:1px dashed rgba(148,163,184,.28); }",
+      ".ov8 .ov12-linked-empty { font-size:12px; color:#7f97b8; padding:6px 2px; }",
+      "@media (max-width:700px) { .ov12-linked-grid { grid-template-columns:minmax(0,1fr); } }",
       /* 浮窗更紧凑，常见视口下可完整容纳 */
       ".ov10-pop-layer { padding:14px 16px 12px; gap:9px; }",
       ".ov10-pop-layer .ov10-pop-sec { padding-top:8px; gap:5px; }",
@@ -2036,6 +2047,32 @@ window.__ModuleLoader__.load({
         setArchErr(''); setArchiving(true)
         try { if (typeof onArchive === 'function') await onArchive() } catch (e) { setArchErr((e && e.message) || String(e)); setArchiving(false) }
       }
+      const linkedWs = Array.isArray(lead.linkedWorkspaces) ? lead.linkedWorkspaces : []
+      const linkedSess = Array.isArray(lead.linkedSessions) ? lead.linkedSessions : []
+      const linkedSection = (linkedWs.length || linkedSess.length) ? h('div', { 'data-orch': 'lead-linked' },
+        h('div', { className: 'ov9-subhead' },
+          h('h3', { className: 'ov9-subtitle' }, '关联资源 · 逻辑收编'),
+          h('span', { className: 'ov9-subhint' }, '仅展示归属，不改变原生位置、权限或任务归属')),
+        h('div', { className: 'ov12-linked-grid' },
+          h('div', { className: 'ov12-linked-col', 'data-orch': 'linked-workspaces' },
+            h('div', { className: 'ov12-linked-cap' }, v8Icon('team', 13), '关联工作区', h('span', { className: 'ov12-linked-count' }, String(linkedWs.length))),
+            linkedWs.length ? linkedWs.map((w, i) => h('div', { key: w.id || w.nativeWorkspaceId || w.name || i, className: 'ov12-link-item', 'data-orch': 'linked-workspace' },
+              v8Icon('team', 13),
+              h('div', { className: 'ov12-link-body' },
+                h('div', { className: 'ov12-link-name' }, w.name || w.title || '未命名工作区'),
+                w.path ? h('div', { className: 'ov12-link-meta' }, w.path) : null))) : h('div', { className: 'ov12-linked-empty' }, '无关联工作区')),
+          h('div', { className: 'ov12-linked-col', 'data-orch': 'linked-sessions' },
+            h('div', { className: 'ov12-linked-cap' }, v8Icon('open', 13), '关联会话', h('span', { className: 'ov12-linked-count' }, String(linkedSess.length))),
+            linkedSess.length ? linkedSess.map((x, i) => {
+              const sid = x.sessionId || x.id || ''
+              const openable = !!sid && x.openable !== false
+              return h('div', { key: sid || x.key || x.path || x.name || i, className: 'ov12-link-item', 'data-orch': 'linked-session' },
+                v8Icon('open', 13),
+                h('div', { className: 'ov12-link-body' },
+                  h('div', { className: 'ov12-link-name' }, x.name || x.title || (sid ? '会话 · ' + sid.slice(-8) : '未命名会话')),
+                  h('div', { className: 'ov12-link-meta' }, (x.workspaceName ? x.workspaceName + ' · ' : '') + (x.path ? x.path : (sid ? '会话 ' + sid.slice(0, 8) + '…' : '')) + (openable ? '' : ' · 仅关联，不可直接打开'))),
+                openable ? h('button', { type: 'button', className: 'ov8-btn small', 'data-orch': 'linked-open-session', 'data-session-id': sid, onClick: () => onCoordinator(sid) }, '打开会话') : h('span', { className: 'ov12-link-tag' }, '仅关联'))
+            }) : h('div', { className: 'ov12-linked-empty' }, '无关联会话')))) : null
       const working = busy || renaming || archiving
       return h('section', { className: 'ov9-detail', 'data-orch': 'lead-detail', 'data-orch-lead': lead.id },
         h('div', { className: 'ov9-detail-head' },
@@ -2081,6 +2118,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ov9-expert-grid', 'data-orch': 'lead-experts', style: { marginTop: 10 } },
             experts.length ? experts.map((ex) => h(V9ExpertCard, { key: ex.key || ex.name, ex, busy, onOpenProject: (pid) => onOpen(pid) }))
               : h('div', { className: 'ov9-lead-empty', 'data-orch': 'experts-empty' }, '名下暂无成员 · 负责人派活后会在这里固定下来'))),
+        linkedSection,
         h('div', null,
           h('div', { className: 'ov9-subhead' },
             h('h3', { className: 'ov9-subtitle' }, '负责项目 · 作战节点'),
