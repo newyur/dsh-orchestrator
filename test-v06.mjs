@@ -183,7 +183,7 @@ async function testA() {
   await world.action('updateConfig', { maxParallel: 4, maxRetries: 0, inactivityTimeoutMs: 600000, deliveryRetryMs: 20 })
   const p = await mkProject(world, coord, '权限项目')
   let st = await world.state()
-  equal(st.version, 6, 'state version 6')
+  equal(st.version, 7, 'state version 7')
   equal(st.projects[p.id].accessMode, 'full', 'default project accessMode full')
   equal((st.projects[p.id].members || []).length, 0, 'default members empty')
   ok(st.specialties['role-developer'] && st.specialties['role-developer'].isDefault, 'builtin default specialty created')
@@ -531,7 +531,7 @@ async function testE() {
   world.unload()
   const statePath = path.join(dataDir, 'state.json')
   const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'))
-  equal(raw.version, 6, 'state v6 before downgrade')
+  equal(raw.version, 7, 'state v7 before downgrade')
   // 构造 v0.5 形态的 state：无 specialties/roleProposals/accessMode/席位绑定
   raw.version = 5
   delete raw.specialties
@@ -548,7 +548,7 @@ async function testE() {
   await until(() => w2.registeredTools.has('orch_inspect'), 'migration world loaded')
   ok(fs.readdirSync(dataDir).some((n) => /^state\.json\.v5\.backup-.*\.json$/.test(n)), 'pre-migration backup written')
   const saved = JSON.parse(fs.readFileSync(statePath, 'utf8'))
-  equal(saved.version, 6, 'state upgraded to v6')
+  equal(saved.version, 7, 'state upgraded to v7')
   let st = await w2.state()
   const project = st.projects[p.id]
   equal(project.accessMode, 'full', 'migrated project defaults to full access')
@@ -590,7 +590,7 @@ async function testF() {
   equal(sm.status, 200, 'summary 200')
   ok(sm.body.ok, 'summary ok')
   const d = sm.body.data
-  equal(d.version, 6, 'summary version 6')
+  equal(d.version, 7, 'summary version 7')
   ok(d.specialties && d.specialties['role-developer'], 'summary includes specialties')
   equal(d.specialties['role-developer'].version, 1, 'summary specialty version')
   ok(Array.isArray(d.roleProposals) && d.roleProposals.some((x) => x.id === prop.proposal.id && x.status === 'pending'), 'summary includes pending proposal')

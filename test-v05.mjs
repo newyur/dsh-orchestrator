@@ -208,7 +208,7 @@ async function test1(){
   const w2=new World(); w2.createWorkspace(path.join(base,'t1mig-main'),'迁移主区'); w2.load(migDir)
   await until(()=>w2.registeredTools.has('orch_inspect'),'migration world loaded')
   ok(fs.readdirSync(migDir).some(n=>/^state\.json\.v4\.backup-.*\.json$/.test(n)),'pre-migration backup written')
-  equal(readState(migDir).version,6,'state upgraded to version 6')
+  equal(readState(migDir).version,7,'state upgraded to version 7')
   w2.unload()
   console.log('test1 storage safety ok ('+passed+' assertions)')
 }

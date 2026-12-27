@@ -1,6 +1,6 @@
-# DSH Orchestrator · v0.6.1 席位占用修复（v0.6.0 项目权限、角色专长与项目记忆）
+# DSH Orchestrator · v0.7.0 项目工作台（项目卡片、发起新项目与待你决定登记）
 
-面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.6.1**（在 0.6.0 之上修复席位占用语义，见第 10 节），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
+面向 DeepSeek Harness（DSH）的可插拔第三方 Host + Client 插件。当前版本 **0.7.0**（在 0.6.1 之上新增以项目为单位的工作台 UI，见第 12 节），在 Windows + DSH `0.3.0-rc.4` 的 `web` profile 中验证；社区实验插件，非 DeepSeek 官方组件。本版本在 v0.5 可靠性底座之上新增：项目访问模式（权限预设）与项目编辑、角色→专长→项目领域模型、用户批准式 AI 专长提案、版本化角色/专长、项目级与专长共享记忆、旧状态迁移。
 
 它不替代 DSH 原生工作区或对话，而是在其之上提供：通用档案底座；多项目负责会话分派、核对与验收；可靠事件唤醒与至少一次投递；数据安全、中断恢复、原生生命周期对账与主工作区交接；项目状态硬门槛与公平调度；封存产物校验；负责会话等待状态面板；项目权限、角色专长与分层记忆。
 
@@ -179,6 +179,8 @@ node test-v05-client.mjs
 node test-v06.mjs
 node test-v06-client.mjs
 node test-v061.mjs
+node test-v07.mjs
+node test-v07-client.mjs
 ```
 
 测试全部使用临时状态/模拟原生接口，不接触真实 profile、真实业务数据或模型。当前回归结果：
@@ -190,7 +192,27 @@ node test-v061.mjs
 - `test-v06.mjs`：**511 项断言**通过，覆盖权限模式对应预设有回读、设置失败不派发、复用席切换访问模式、项目编辑与成员、专长版本/停用/默认保护/12 上限、席位项目与版本隔离、提案去重/拒绝不重复/批准创建并派发/未处理等待、项目与专长共享记忆隔离与候选可见性、v5→v6 迁移与会话冻结、summary 字段
 - `test-v06-client.mjs`：**23 项断言**通过，覆盖待确认提案卡片、角色与专长页禁用与原因、启用/停用 action、项目访问模式徽标与修改项目表单
 - `test-v061.mjs`：**346 项断言**通过（v0.6.1 新增），覆盖 waiting/submitted/needs_report/interrupted 占席、waiting 依赖释放后沿用原席运行并各自验收、失败席位被接替时 retry 拒绝与取消后 retry 成功、startTask 冲突守卫与审计/提示；对旧 0.6.0 代码运行该测试会在 waiting 席位显式分配处失败
+- `test-v07.mjs`：**287–289 项断言**通过（v0.7.0 新增；断言数随异步轮询分支略有浮动），覆盖 `orch_ask_user` 工具权限/持久化/同项目更新/用户回复自动清除/lead resolve 撤回/assistant 与插件消息不误清/跨项目隔离、`createProject` 新建主工作区 lead 会话/失败回滚、v6→v7 状态迁移、项目卡片 summary（recent 摘要）字段、问题登记审计与 summary API
+- `test-v07-client.mjs`：**96 项断言**通过（v0.7.0 新增），覆盖项目卡片渲染与状态/计数、问题与提案展示、发起新项目表单校验、修改项目表单、高级管理收纳、关闭/打开项目模式与 localStorage 标记、覆盖层/侧栏/会话头按钮注册与清理
 
-这些是确定性模拟的自动化测试，不等价于真实模型遵守提示词的概率或收费服务稳定性。真实宿主隔离验证另见验收记录（不接触真实业务数据）。
+这些是确定性模拟的自动化测试，不等价于真实模型遵守提示词的概率或收费服务稳定性。
 
-源码：`index.js`（Host、状态机、投递、工具与守卫）、`entity-base.js`（档案与偏好）、`client.js`（Web 调度台）、`cordis.patch.yml`（bundle 声明）。仓库不含用户状态、工作区产物、登录凭据或密钥。
+- **真实宿主隔离验证（v0.7.0）**：记录见 `delivery-v07/verification-browser.md`，截图在 `delivery-v07/screenshots/`，宿主与 mock 日志在 `delivery-v07/logs/`；使用临时 `DSH_HOME` 副本 + 隔离端口 3098 + 本地 mock 模型（3099），未连接真实模型、未改动真实 3081 profile/业务数据，验证结束后已停止隔离进程并清理临时目录。
+
+
+## 12. v0.7.0 项目工作台
+
+以**主工作区负责会话**为中心、以项目卡片为基本单位的日常界面，全部为插件自有覆盖层与槽位，不改 DSH 原生源码。
+
+- **独立项目模式（可插拔）**：插件启用后默认全屏进入「项目工作台」（通过公开扩展点 `shell.overlay` 全屏覆盖层 + `main` 主面板 keyed 槽位 `dsh-orchestrator.panel` + `sidebar.panellist` 入口 + `conversation.header.leading` 返回按钮），不删改原生侧栏与页面。工作台内提供「切回 DSH 原生界面」，选择记在 `localStorage`（`dsh-orchestrator.view`），之后刷新不再强行盖住；侧栏「项目」入口可随时重新打开工作台；原生会话头有「← 返回项目」按钮。停用/卸载插件时覆盖层、侧栏入口、会话头按钮、样式与轮询全部撤下，原生完全恢复。
+- **项目卡片**：顶部「需要你决定」区仅在有内容时显示；主体「我的项目」每个项目一张卡片，只展示项目名、负责人名称、人话状态（推进中 / 等你决定 / 已暂停 / 已完成）、一句当前进展摘要（取最近更新任务的进度，截断 90 字，没有则「暂无进展」）、以及「等待子会话 N」「待处理 N」计数（来自 `leadWait`，不显示 raw task id）；「已完成」折叠在底部。卡片点击/「打开负责会话」经 `ctx.uiWorkspace.openSession` 打开负责人的原生会话；「修改项目」打开最小完整表单（标题 / goal brief / 验收标准 / 成员权限 / 成员会话与项目记忆）。支持加载、空状态、错误提示；窄屏单列、触控目标 ≥38–40px、卡片键盘可达。
+- **发起新项目**：首页主按钮打开表单（项目名必填、目标必填、验收标准可选、成员权限默认完全权限可选仅工作区内修改）。提交走 `POST action=createProject`：在主工作区用 `ctx.agents.create` 新建一个专门负责该项目的负责会话（新原生会话，不复用旧会话），attach 到主工作区、命名、配置协调者角色/工具限制/提示词（`prepareCoordinator`），建立 `in_progress` 项目（`ownerSessionId`=新会话、`accessMode`=所选），再把项目目标与验收作为初始任务消息发给它并关闭工作台、打开该负责会话。任一步失败整体回滚（删项目、删会话记录、detach、dispose 原生会话）并返回明确错误，不出现无主项目或半成品；按钮提交期间禁用防重复。
+- **需要你决定（只来自显式事项）**：
+  - 待确认的专长提案：显示所属角色、建议名称、范围、理由，复用 `approveProposal` / `rejectProposal`。
+  - 负责人显式登记的问题：新增持久化 `userQuestions`（schema **v7**，`normalize` 兼容迁移）与仅 coordinator 可用的工具 `orch_ask_user`（`projectId`、`question`、可选 `context`；`action=ask/resolve/withdraw`）。同一项目重复登记会更新原问题只保留一项；问题只对当前主工作区中该项目的负责会话开放，worker 的 `WORKER_FORBIDDEN` 无此工具，跨项目不可读/改。工作台显示问题与「打开对话回答」，用户点击只打开会话不会清除。真正的清除来自原生会话事件：周期性（以及读取 summary 时）`reconcileUserQuestions` 通过 `session.readEvents(registeredSeq)` 读取登记后的事件，仅当出现 `type === 'user/message'` 且 `data.source.kind === 'user'` 才把问题标为 `answered` 移出等待区；负责人自己的 assistant 消息、插件投递的 notice 都不会误清；重启后同样对账。负责人可用 `orch_ask_user(action=resolve/withdraw)` 主动关闭。负责人系统提示词、`promptFor` 角色卡与工具描述均要求「先登记，再在对话里正常提问」。
+- **高级管理收纳**：原调度台全部 tab（总览、任务、通用档案与偏好、角色与专长、记忆与状态（高级）、通知、审计、设置）不再出现在日常首页，改由工作台右上角「高级管理」与底部入口进入次级页面，全部既有功能与调试信息保留，可「← 返回项目工作台」。侧栏入口改名为「项目」，点击打开工作台；主面板旧 key `dsh-orchestrator.panel` 仍存在，把界面切到主面板时也显示工作台。
+- **主题与共存**：工作台样式仅使用插件自有 `orch-*` 类名与 `VIEW_CSS`，尽量引用 DSH 原生主题变量；不隐藏/修改原生 DOM 作为骨架；不与其它 `shell.overlay` 插件冲突（list 槽位），不覆盖 `sidebar` 单槽。`conversation.header.leading` 是单占槽位，若其他插件也注册该槽位可能互斥，属已知残余风险。
+- **状态迁移**：schema v6 → v7 只新增 `userQuestions: {}`，旧状态自动补字段，旧 `.bak` 轮换与损坏恢复逻辑不变。
+- **真实宿主隔离验证**：兼容性与 UI 交互在临时 `DSH_HOME` 副本 + 隔离端口上验证，不连真实模型、不改真实 3081 profile/业务数据；证据见交付记录 `delivery-v07/`。
+
+源码：`index.js`（Host、状态机、投递、工具与守卫）、`entity-base.js`（档案与偏好）、`client.js`（Web 项目工作台与高级管理）、`cordis.patch.yml`（bundle 声明）。仓库不含用户状态、工作区产物、登录凭据或密钥。
