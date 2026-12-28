@@ -2,7 +2,27 @@
   "name": "dsh-orchestrator",
   "version": "1.2.0",
   "private": true,
-  "description": "可插拔 AI 项目指挥台 UI（v1.2.0）：主会话合并（负责人2/3 项目与任务归并负责人1；成员收缩为研发员/调研员/执行员 3 名常驻成员且原生标题固定岗位名；负责人2/3、空壳负责人、多余成员与空 default 空会话归档可恢复）；普通未归档工作区/会话与孤儿会话逻辑收编到负责人1（state.linkedResources，仅在详情展示关联资源，不改变原生位置/权限/任务归属）；含 v12-unify.mjs 合并迁移脚本（默认 dry-run，--apply 停宿主 + 备份 + 校验 + 失败回滚，幂等）与真实数据只读分析/迁移计划；保留 v1.1 单岗位常驻成员、v1.0 归档级联隐藏/图标卡/浮窗/动态赛博 HUD 与可插拔。",
+  "description": "把 DeepSeek Harness 主工作区变成 AI 项目指挥台：负责会话、岗位成员、项目与任务、权限与交付治理的 DSH 可插拔插件。",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "orchestrator",
+    "ai-agents",
+    "project-management",
+    "multi-agent",
+    "workflow",
+    "plugin"
+  ],
+  "license": "MIT",
+  "author": "newyur",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/newyur/dsh-orchestrator.git"
+  },
+  "homepage": "https://github.com/newyur/dsh-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/newyur/dsh-orchestrator/issues"
+  },
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -17,8 +37,15 @@
     "cordis.patch.yml",
     "locale",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "docs"
   ],
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check entity-base.js",
+    "test": "node scripts/run-tests.mjs"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

@@ -1,6 +1,22 @@
+# dependencies
 node_modules/
+
+# logs & OS noise
 *.log
 .DS_Store
 Thumbs.db
+
+# local runtime state / orchestration data
 state.json
+state.json.*
 .orchestrator/
+.env
+.env.*
+
+# scratch, backups, coverage, local delivery evidence
+tmp/
+*.tmp
+*.bak
+*backup*/
+coverage/
+delivery-*/
