@@ -10,7 +10,29 @@ export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'ses
 const LOG = '[dsh-orchestrator]'
 const BASE = '/api/dsh-orchestrator/'
 const HANDLED = new Set(['dispatch', 'report', 'memory', 'state', 'role', 'manage', 'status', 'specialty'])
-const COORDINATOR_ALLOW = new Set(['run_code', 'orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty', 'orch_ask_user'])
+const COORDINATOR_ORCH_TOOLS = ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty', 'orch_ask_user']
+// Context-compression tools from the bili (billion-context) plugin. They are registered at the
+// plugin (global) scope, so an allow-only restriction that omits them hides them from the PTC SDK.
+// Coordinators MUST keep them: an over-window session can only recover by compressing history.
+const BILI_CONTEXT_TOOLS = ['compress', 'decompress', 'search_context', 'acp_status', 'acp_cache', 'acp_read_original_image']
+const COORDINATOR_ALLOW = new Set(['run_code', ...COORDINATOR_ORCH_TOOLS, ...BILI_CONTEXT_TOOLS])
+// Allow-list plan for a coordinator. tools.restrict({ allow }) throws on any name not currently
+// offered by an inherited registration; bili tools register asynchronously after the proxy comes
+// up, so filter to the known restrictable names and let the tools/change listener re-apply later.
+function coordinatorAllowPlan(agent) {
+  const wanted = [...COORDINATOR_ORCH_TOOLS, ...BILI_CONTEXT_TOOLS]
+  let restrictable
+  try {
+    const svc = agent && agent.ctx && agent.ctx.tools
+    if (svc && typeof svc.names === 'function') {
+      const info = svc.names(agent)
+      if (info && info.restrictable && typeof info.restrictable.has === 'function') restrictable = info.restrictable
+    }
+  } catch { restrictable = undefined }
+  if (!restrictable) return { allow: wanted, signature: wanted.join(',') }
+  const allow = wanted.filter((n) => restrictable.has(n))
+  return { allow, signature: allow.join(',') }
+}
 const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project', 'orch_specialty']
 const WORKER_ORCH_ALLOW = new Set(['orch_report', 'orch_memory', 'orch_state', 'orch_status', 'orch_profile'])
 const WORKER_FORBIDDEN = new Set([...WORKER_DENY, 'ask_user_question', 'present', 'schedule_create', 'schedule_edit', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'wait_agent', 'create_goal', 'update_goal'])
@@ -852,7 +874,7 @@ export function apply(ctx, config = {}) {
     try { if (rt.guardDispose) rt.guardDispose() } catch { /* stale */ }
     try { if (rt.promptDispose) rt.promptDispose() } catch { /* stale */ }
     try { if (rt.basePromptDispose) rt.basePromptDispose() } catch { /* stale */ }
-    rt.restriction = undefined; rt.guardDispose = undefined; rt.promptDispose = undefined; rt.basePromptDispose = undefined
+    rt.restriction = undefined; rt.allowSignature = undefined; rt.guardDispose = undefined; rt.promptDispose = undefined; rt.basePromptDispose = undefined
   }
   function releaseScoped(sessionId) {
     const rt = runtime.get(sessionId)
@@ -878,7 +900,9 @@ export function apply(ctx, config = {}) {
           const n = String(exec && exec.name || '')
           return COORDINATOR_ALLOW.has(n) ? undefined : { reason: '角色权限拒绝：负责会话只可调用编排调度/受控只读核对工具；请用 orch_dispatch 分配执行工作。' }
         })
-        rt.restriction = agent.ctx.tools.restrict({ allow: ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty', 'orch_ask_user'] })
+        const plan = coordinatorAllowPlan(agent)
+        rt.restriction = agent.ctx.tools.restrict({ allow: plan.allow.slice() })
+        rt.allowSignature = plan.signature
       } else {
         rt.guardDispose = agent.ctx.tools.guard((exec) => {
           const n = String(exec && exec.name || '')
@@ -891,6 +915,21 @@ export function apply(ctx, config = {}) {
       }
     } catch (e) { detachScope(rt); warn('tool restriction failed', rec.id, e && e.message || String(e)) }
     refreshPrompt(agent, rec)
+  }
+  // When plugins register tools after a coordinator was configured (bili fetches its manifest
+  // asynchronously), widen the allow-list by adding the new restriction first, then lifting the
+  // old one, so the session never transiently exposes the full tool surface.
+  function refreshCoordinatorAllow(rt, rec) {
+    if (!rt || !rt.agent || !rt.restriction || rec.kind !== 'coordinator') return
+    try {
+      const plan = coordinatorAllowPlan(rt.agent)
+      if (plan.signature === rt.allowSignature) return
+      const next = rt.agent.ctx.tools.restrict({ allow: plan.allow.slice() })
+      const previous = rt.restriction
+      rt.restriction = next
+      rt.allowSignature = plan.signature
+      try { if (previous) previous() } catch { /* stale */ }
+    } catch (e) { warn('coordinator allowance refresh failed', rec.id, e && e.message || String(e)) }
   }
   function adoptCoordinator(agent, nativeWs) {
     const id = agent.id || agent.session.id
@@ -3639,6 +3678,16 @@ export function apply(ctx, config = {}) {
       setTimeout(() => { if (!disposed && state.mainWorkspaceId) tick() }, 30)
     })
     const offDisposed = ctx.on('agent/disposed', (payload) => { const agent = payload && payload.agent; const id = agent && (agent.id || (agent.session && agent.session.id)); if (!id) return; const rt = runtime.get(id); if (rt && rt.agent === agent) { detachScope(rt); runtime.delete(id) } })
+    // bili registers its context tools asynchronously (after the proxy manifest arrives).
+    // Re-apply coordinator allow-lists whenever the tool surface changes.
+    const offToolsChange = ctx.on('tools/change', () => {
+      if (disposed) return
+      for (const rec of Object.values(state.sessions)) {
+        if (rec.kind !== 'coordinator') continue
+        const rt = runtime.get(rec.id)
+        if (rt && rt.agent && rt.restriction) refreshCoordinatorAllow(rt, rec)
+      }
+    }, { global: true })
     let ticking = false
     async function tick() {
       if (disposed || ticking || stopped) return
@@ -3655,6 +3704,7 @@ export function apply(ctx, config = {}) {
           if (rec.kind === 'retired' || rec.kind === 'legacy') continue
           const rt = runtime.get(rec.id)
           if (rt && rt.agent && rt.agent.status === 'running' && !rt.watching) watchAgent(rec.id, rt.agent)
+          if (rt && rt.agent && rec.kind === 'coordinator' && rt.restriction) refreshCoordinatorAllow(rt, rec)
           const ag = ctx.agents.get(rec.id)
           if (ag && (!rt || rt.agent !== ag || !rt.restriction)) {
             if (rec.kind === 'coordinator' && state.preferences.onboarding.completed) { if (!rt || rt.agent !== ag) configureAgent(ag, rec); void prepareCoordinator(ag, rec) }
@@ -3676,7 +3726,7 @@ export function apply(ctx, config = {}) {
     const initial = setTimeout(() => { void tick() }, 10)
     void refreshOptions()
     const optionsRetry = setTimeout(() => { if (!disposed && (!options.providers.length || !options.presets.length)) void refreshOptions() }, 1500)
-    return () => { disposed = true; clearInterval(timer); clearTimeout(initial); clearTimeout(optionsRetry); try { if (typeof offCreated === 'function') offCreated() } catch { /* stale */ } try { if (typeof offDisposed === 'function') offDisposed() } catch { /* stale */ } }
+    return () => { disposed = true; clearInterval(timer); clearTimeout(initial); clearTimeout(optionsRetry); try { if (typeof offCreated === 'function') offCreated() } catch { /* stale */ } try { if (typeof offDisposed === 'function') offDisposed() } catch { /* stale */ } try { if (typeof offToolsChange === 'function') offToolsChange() } catch { /* stale */ } }
   }, 'dsh-orchestrator:runtime')
   ctx.effect(() => () => {
     stopped = true
