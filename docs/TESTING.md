@@ -6,7 +6,7 @@
 
 ```bash
 npm run check   # node --check index.js / client.js / entity-base.js
-npm test        # 运行 tests/test-*.mjs 全部 23 个测试
+npm test        # 运行 tests/test-*.mjs 全部 27 个测试
 ```
 
 - 测试文件位于 `tests/`，命名 `test-*.mjs`；每个都是独立 Node 进程，使用临时目录作为数据目录，不读写真实 DSH 状态。
@@ -32,6 +32,8 @@ npm test        # 运行 tests/test-*.mjs 全部 23 个测试
 | `test-v101.mjs`、`test-v101-client.mjs` | 发布一致性（版本/文案/导出/README 链接）与 Portal 浮窗防遮挡布局。 |
 | `test-v11.mjs`、`test-v11-client.mjs` | 常驻成员复用与排队、原生改名同步、归档级联、侧栏隐藏与开关。 |
 | `test-v12.mjs`、`test-v12-reconcile-race.mjs`、`test-v12-client.mjs` | 关联资源透传与渲染、归档成员不复活、失联竞态回归、元数据与文档契约。 |
+| `test-v13.mjs`、`test-v13-client.mjs` | 动态团队：职责定义/改名/改职责留史/归档、成员复用/新建/并行、工作区模式、跨负责会话隔离、旧数据迁移；统一档案：人设历史回退、私有覆盖共享、预算裁剪、无变化不写；Web 端统一档案视图、人设历史回退按钮、负责人动态职责区块、locale/版本文档契约。 |
+| `test-bili-context-tools.mjs`、`test-ptc-sdk-bili-integration.mjs` | bili 上下文压缩工具在负责会话允许清单中的保留、工具面变化后的允许清单刷新与 PTC SDK 集成。 |
 
 ## 隔离浏览器验证（可选，开发时）
 

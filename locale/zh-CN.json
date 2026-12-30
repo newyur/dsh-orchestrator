@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "AI 项目指挥台 · 主从调度台",
-    "description": "AI 项目指挥台：把 DeepSeek Harness 主工作区变成 AI 项目指挥台的编排插件——负责会话、岗位成员、项目与任务、权限与交付治理。"
+    "description": "AI 项目指挥台：把 DeepSeek Harness 主工作区变成 AI 项目指挥台的编排插件——动态团队与统一档案（人设/记忆/状态/权限视图/关系）、负责会话、项目与任务、权限与交付治理。"
   },
   "panel": {
     "title": "项目",
@@ -42,6 +42,28 @@
     "linkedWorkspaces": "关联工作区",
     "linkedSessions": "关联会话",
     "linkedOnly": "仅关联",
-    "openLinkedSession": "打开会话"
+    "openLinkedSession": "打开会话",
+    "dynamicTeam": "动态团队",
+    "dynamicTeamHint": "负责会话按项目拆解职责，职责只描述工作不改变权限；定义/修改由负责会话完成",
+    "duties": "动态职责",
+    "dutyItem": "职责",
+    "memberReuse": "复用成员",
+    "memberNew": "新建成员",
+    "memberParallel": "并行同职责成员",
+    "workspaceMode": "工作区安排",
+    "workspaceCurrent": "沿用当前工作区",
+    "workspaceNew": "新建工作区",
+    "workspaceLogical": "仅逻辑归属",
+    "unifiedProfile": "统一档案视图",
+    "unifiedProfileHint": "人设 / 记忆 / 状态 / 权限视图 / 项目与任务关系，五类通用档案覆盖所有工作区与会话",
+    "identity": "人设",
+    "memory": "记忆",
+    "state": "状态",
+    "permissionsView": "权限视图",
+    "relations": "项目 / 任务关系",
+    "roleHistory": "人设历史",
+    "roleHistoryHint": "每次保存或回退都会留下历史快照，可回退到任意版本",
+    "revertRole": "回退到此版本",
+    "tokenBudget": "注入预算"
   }
 }

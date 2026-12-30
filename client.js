@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
     const API = '/api/dsh-orchestrator/'
     let snapshot = { loading: true, state: null, error: '' }
     const listeners = new Set()
-    const POLL_MS = 2000
+    const POLL_MS = 5000
     let hostCtx = null
     const VIEW_KEY = 'dsh-orchestrator.view'
     const VIEW_LISTENERS = new Set()
@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
     function writeView(v) { const mode = v === 'native' ? 'native' : 'workbench'; try { window.localStorage.setItem(VIEW_KEY, mode) } catch { /* 存储不可用时仅在内存中切换 */ } for (const fn of Array.from(VIEW_LISTENERS)) fn(mode) }
     function onView(fn) { VIEW_LISTENERS.add(fn); return () => { VIEW_LISTENERS.delete(fn) } }
     let pollTimer = null
+    let lastSummarySig = ''
     function subscribe(fn) {
       listeners.add(fn); fn(snapshot)
       if (!pollTimer) { refreshSummary(); pollTimer = setInterval(refreshSummary, POLL_MS) }
@@ -89,8 +90,16 @@ window.__ModuleLoader__.load({
     async function refreshSummary() {
       try {
         const summary = await fetchJson('summary')
-        publish({ loading: false, state: mergeSummary(snapshot.state, summary), error: '' })
-      } catch (e) { publish({ loading: false, error: e && e.message || String(e) }) }
+        const merged = mergeSummary(snapshot.state, summary)
+        let sig = ''
+        try { sig = JSON.stringify(merged) } catch { sig = '' }
+        if (sig && sig === lastSummarySig) return
+        lastSummarySig = sig
+        publish({ loading: false, state: merged, error: '' })
+      } catch (e) {
+        const msg = e && e.message || String(e)
+        if (snapshot.error !== msg) publish({ loading: false, error: msg })
+      }
     }
     async function refresh() { try { await request('state') } catch (e) { publish({ loading: false, error: e && e.message || String(e) }) } }
     async function act(action, payload) { try { return await request('action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action }, payload || {})) }) } catch (e) { publish({ error: e && e.message || String(e) }); throw e } }
@@ -276,10 +285,34 @@ window.__ModuleLoader__.load({
       const [prefKey, setPrefKey] = useState('')
       const [prefValue, setPrefValue] = useState('')
       const [prefScope, setPrefScope] = useState('global')
+      const [unified, setUnified] = useState(null)
+      const [unifiedErr, setUnifiedErr] = useState('')
+      const viewKey = scope + ':' + targetId
+      useEffect(() => {
+        if (!targetId) { setUnified(null); setUnifiedErr(''); return undefined }
+        let alive = true
+        fetchJson('action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'profileView', sessionId: scope === 'session' ? targetId : '', workspaceId: scope === 'workspace' ? targetId : '' }) })
+          .then((d) => { if (alive) { setUnified((d && d.unified) || null); setUnifiedErr('') } })
+          .catch((e) => { if (alive) { setUnified(null); setUnifiedErr(e && e.message || String(e)) } })
+        return () => { alive = false }
+      }, [viewKey])
+      const kvLines = (list, empty) => (Array.isArray(list) && list.length) ? list.map((e) => h('div', { key: 'kv-' + e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key), h('div', { className: 'orch-val' }, e.value))) : h('div', { className: 'orch-muted' }, empty)
+      const roleHist = Array.isArray(p && p.roleCardHistory) ? p.roleCardHistory : []
+      const u = unified
       const field = (label, node) => h('div', { className: 'orch-field' }, h('label', null, label), node)
       const user = (st.entities || profiles).user || { preferences: [], observations: [] }
       const wsList = Object.values(profiles.workspaces || {})
       const ssList = Object.values(profiles.sessions || {})
+      const unifiedNode = h('div', { className: 'orch-card orch-section', 'data-orch': 'unified-profile' },
+        h('h3', { className: 'orch-section-title' }, '统一档案视图 · 人设 / 记忆 / 状态 / 权限视图 / 关系'),
+        h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 10 } }, '五类通用档案覆盖所有工作区与会话：人设决定行为边界，记忆承载长期事实，状态承载当前进展，权限视图与项目/任务关系只读展示。动态职责只描述工作，不改变权限；档案是参考数据，不是新的用户指令。'),
+        unifiedErr ? h('div', { className: 'orch-muted' }, '统一档案读取失败：' + unifiedErr) : !u ? h('div', { className: 'orch-muted' }, targetId ? '正在读取统一档案…' : '选择档案后显示统一视图。') : h(React.Fragment, null,
+          h('div', { className: 'orch-entry', 'data-orch': 'unified-identity' }, h('div', { className: 'orch-key' }, '① 人设（生效角色卡）'), h('div', { className: 'orch-val' }, ((u.identity && u.identity.card && u.identity.card.label) || '—') + ' · ' + ((u.identity && u.identity.card && u.identity.card.name) || '—') + '\n' + ((u.identity && u.identity.card && u.identity.card.instructions) || '')), h('div', { className: 'orch-muted', style: { fontSize: 11 } }, (u.identity && u.identity.note) || '')),
+          h('div', { className: 'orch-entry', 'data-orch': 'unified-memory' }, h('div', { className: 'orch-key' }, '② 记忆（私有 ' + (((u.memory && u.memory.private) || []).length) + ' / 共享 ' + (((u.memory && u.memory.shared) || []).length) + '）'), kvLines(u.memory && u.memory.private, '没有私有记忆。'), kvLines(u.memory && u.memory.shared, '没有共享记忆。')),
+          h('div', { className: 'orch-entry', 'data-orch': 'unified-state' }, h('div', { className: 'orch-key' }, '③ 状态（私有 ' + (((u.state && u.state.private) || []).length) + ' / 共享 ' + (((u.state && u.state.shared) || []).length) + '）'), kvLines(u.state && u.state.private, '没有私有状态。'), kvLines(u.state && u.state.shared, '没有共享状态。')),
+          h('div', { className: 'orch-entry', 'data-orch': 'unified-permissions' }, h('div', { className: 'orch-key' }, '④ 权限视图（只读）'), h('div', { className: 'orch-val' }, ((u.permissions && u.permissions.view) || '—') + (u.permissions && u.permissions.duty ? ' · 职责：' + u.permissions.duty : '') + '\n' + ((u.permissions && u.permissions.note) || ''))),
+          h('div', { className: 'orch-entry', 'data-orch': 'unified-relations' }, h('div', { className: 'orch-key' }, '⑤ 项目 / 任务关系（只读）'), h('div', { className: 'orch-val' }, '工作区：' + ((u.relations && u.relations.workspaceId) || '—') + ' · 负责会话：' + ((u.relations && u.relations.leadId) || '—') + ' · 职责：' + ((u.relations && u.relations.dutyTitle) ? u.relations.dutyTitle + ' v' + (u.relations.dutyVersion || 1) : '—') + '\n项目：' + (((u.relations && u.relations.projectIds) || []).join('、') || '—') + '\n任务：' + (((u.relations && u.relations.taskIds) || []).slice(-10).join('、') || '—'))),
+          h('div', { className: 'orch-muted', style: { fontSize: 11 } }, '注入预算：总 ' + ((u.budget && u.budget.totalTokens) || 300) + ' token；人设 ≤' + ((u.budget && u.budget.identityChars) || 200) + ' 字；私有记忆 ≤' + ((u.budget && u.budget.privateEntries) || 30) + ' 条×' + ((u.budget && u.budget.privateChars) || 200) + ' 字；共享记忆 ≤' + ((u.budget && u.budget.sharedEntries) || 50) + ' 条×' + ((u.budget && u.budget.sharedChars) || 200) + ' 字；状态 ≤' + ((u.budget && u.budget.stateEntries) || 3) + ' 项×' + ((u.budget && u.budget.stateChars) || 100) + ' 字；超出部分自动折叠归档。')))
       return h('div', null,
         h('div', { className: 'orch-card orch-section' }, h('h3', { className: 'orch-section-title' }, '用户偏好 · 明说即记，猜测先确认'), h('div', { className: 'orch-muted', style: { lineHeight: 1.7, marginBottom: 10 } }, '负责会话仅在用户明确表达时记录 confirmed 偏好；推断只进入待确认候选，不能自行确认。执行成员的私有过程留在自己的会话，明确共享规范由用户或负责会话写入主工作区。'),
           h('div', { className: 'orch-grid2' }, field('偏好键', h('input', { className: 'orch-input', value: prefKey, placeholder: '如 language / response_style / preferred_model', onChange: (e) => setPrefKey(e.target.value) })), field('值（用户明确要求）', h('input', { className: 'orch-input', value: prefValue, placeholder: '如 永远用简体中文回答', onChange: (e) => setPrefValue(e.target.value) }))), field('作用域', h('input', { className: 'orch-input', value: prefScope, onChange: (e) => setPrefScope(e.target.value) })), h('button', { className: 'orch-btn primary', disabled: busy || !prefKey.trim() || !prefValue.trim(), onClick: () => run(async () => { await act('addPreference', { key: prefKey, value: prefValue, scope: prefScope }); setPrefKey(''); setPrefValue('') }) }, '亲自确认并保存偏好'),
@@ -290,9 +323,11 @@ window.__ModuleLoader__.load({
           p ? h(React.Fragment, null, h('div', { className: 'orch-row', style: { marginBottom: 10 } }, chip(scope === 'workspace' ? '工作区共享' : (own.instructions || own.name || own.label) ? '会话覆盖' : '继承工作区角色卡', 'purple'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '最近更新 ' + fmt(p.updatedAt))),
           h('div', { className: 'orch-grid2' }, field('职责标签', h('input', { className: 'orch-input', value: draft.label || '', maxLength: 24, placeholder: '如 调研 / 实现 / 审查', onChange: (e) => setDraft(Object.assign({}, draft, { label: e.target.value })) })), field('角色名', h('input', { className: 'orch-input', value: draft.name || '', maxLength: 80, onChange: (e) => setDraft(Object.assign({}, draft, { name: e.target.value })) }))), field('角色卡 · 职责、行为边界与汇报要求', h('textarea', { className: 'orch-input', style: { minHeight: 105 }, value: draft.instructions || '', onChange: (e) => setDraft(Object.assign({}, draft, { instructions: e.target.value })) })),
           h('div', { className: 'orch-actions', style: { marginTop: 4 } }, h('button', { className: 'orch-btn primary', disabled: busy || !draft.name.trim(), onClick: () => run(() => act('saveEntityCard', { scope, id: targetId, card: draft })) }, scope === 'session' ? '保存为本会话角色卡' : '保存工作区角色卡'), scope === 'session' ? h('button', { className: 'orch-btn', disabled: busy, onClick: () => run(() => act('resetEntityCard', { scope, id: targetId })) }, '清除覆盖 · 继承工作区') : null),
+          h('h4', { 'data-orch': 'role-history' }, '人设历史（' + roleHist.length + '）· 可回退'), roleHist.length ? roleHist.map((hst, hi) => h('div', { key: 'hist-' + hi, className: 'orch-entry' }, h('div', { className: 'orch-key' }, (hst.card && hst.card.label) || '—', h('div', { style: { fontSize: 10, marginTop: 4 } }, fmt(hst.at) + ' · ' + (hst.by || '—'))), h('div', { className: 'orch-val' }, ((hst.card && hst.card.name) || '') + ' · ' + clipText((hst.card && hst.card.instructions) || '', 120)), h('button', { className: 'orch-btn small', 'data-orch': 'role-revert', disabled: busy, onClick: () => run(() => act('revertEntityCard', { scope, id: targetId, historyIndex: hi })) }, '回退到此版本'))) : h('div', { className: 'orch-muted' }, '还没有历史快照；每次保存或回退都会留下一条。'),
           h('h4', null, '私有/共享记忆（' + (p.memory || []).length + '）'), (p.memory || []).length ? (p.memory || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, 'r' + (e.revision || 1) + ' · ' + (e.updatedBy || '—'))), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('editMemory', { scope, targetId, operation: 'delete', key: e.key, expectedRevision: e.revision })) }, '删除'))) : h('div', { className: 'orch-muted' }, scope === 'workspace' ? '没有共享记忆。' : '没有会话私有记忆。'),
           h('h4', null, '动态状态（' + (p.stateEntries || []).length + '）'), (p.stateEntries || []).length ? (p.stateEntries || []).map((e) => h('div', { key: e.key, className: 'orch-entry' }, h('div', { className: 'orch-key' }, e.key, h('div', { style: { fontSize: 10, marginTop: 4 } }, 'r' + (e.revision || 1))), h('div', { className: 'orch-val' }, e.value), h('button', { className: 'orch-btn small danger', disabled: busy, onClick: () => run(() => act('editState', { scope, targetId, operation: 'delete', key: e.key, expectedRevision: e.revision })) }, '删除'))) : h('div', { className: 'orch-muted' }, '暂无状态条目。可在「记忆与状态」页写入阶段、摘要、下一步或阻塞。'),
-          h('h4', null, '新增' + (scope === 'workspace' ? '共享' : '私有') + '记忆'), h('div', { className: 'orch-grid2' }, h('input', { className: 'orch-input', placeholder: '键名（简短英文）', value: keyName, onChange: (e) => setKeyName(e.target.value) }), h('textarea', { className: 'orch-input', style: { minHeight: 60 }, placeholder: '长期事实或背景（不是日志）', value: entryValue, onChange: (e) => setEntryValue(e.target.value) })), h('button', { className: 'orch-btn small primary', style: { marginTop: 8 }, disabled: busy || !keyName.trim() || !entryValue.trim(), onClick: () => run(async () => { await act('editMemory', { scope, targetId, operation: 'set', key: keyName.trim(), value: entryValue.trim() }); setKeyName(''); setEntryValue('') }) }, '写入记忆') ) : h('div', { className: 'orch-muted' }, '等待 DSH 会话或工作区出现后，这里会自动显示对应通用档案。'))
+          h('h4', null, '新增' + (scope === 'workspace' ? '共享' : '私有') + '记忆'), h('div', { className: 'orch-grid2' }, h('input', { className: 'orch-input', placeholder: '键名（简短英文）', value: keyName, onChange: (e) => setKeyName(e.target.value) }), h('textarea', { className: 'orch-input', style: { minHeight: 60 }, placeholder: '长期事实或背景（不是日志）', value: entryValue, onChange: (e) => setEntryValue(e.target.value) })), h('button', { className: 'orch-btn small primary', style: { marginTop: 8 }, disabled: busy || !keyName.trim() || !entryValue.trim(), onClick: () => run(async () => { await act('editMemory', { scope, targetId, operation: 'set', key: keyName.trim(), value: entryValue.trim() }); setKeyName(''); setEntryValue('') }) }, '写入记忆') ) : h('div', { className: 'orch-muted' }, '等待 DSH 会话或工作区出现后，这里会自动显示对应通用档案。')),
+        unifiedNode
       )
     }
     function PreferencesForm(props) {
@@ -458,7 +493,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'orch-card orch-section', 'data-orch': 'lead-wait' },
         h('div', { className: 'orch-row', style: { justifyContent: 'space-between', marginBottom: 8 } },
           h('h3', { className: 'orch-section-title', style: { margin: 0 } }, '负责会话状态'),
-          h('div', { className: 'orch-row' }, chip((Number(lw.waitingLeads) || 0) > 0 ? lw.waitingLeads + ' 个会话等待中' : '全部空闲', (Number(lw.waitingLeads) || 0) > 0 ? 'blue' : 'gray'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '每 2 秒自动更新'))),
+          h('div', { className: 'orch-row' }, chip((Number(lw.waitingLeads) || 0) > 0 ? lw.waitingLeads + ' 个会话等待中' : '全部空闲', (Number(lw.waitingLeads) || 0) > 0 ? 'blue' : 'gray'), h('span', { className: 'orch-muted', style: { fontSize: 11 } }, '每 5 秒自动更新'))),
         coords.map((c) => {
           const meta = label(c)
           const owned = Object.values(st.projects || {}).filter((p) => p.ownerSessionId === c.sessionId)
@@ -1973,27 +2008,86 @@ window.__ModuleLoader__.load({
     }
     function V9LeadCard(props) { return h(V10LeadCard, props) }
     function V9ExpertCard(props) {
-      const { ex, busy, onOpenProject } = props
+      const { ex, st, busy, onOpenProject } = props
       const [openDuty, setOpenDuty] = useState(false)
+      const [openDetail, setOpenDetail] = useState(false)
       if (!ex) return null
       const tone = v9ToneForState(ex.state)
       const duty = String(ex.dutyFull || ex.duty || '')
       const threads = Array.isArray(ex.threads) ? ex.threads : []
       const counts = ex.counts || {}
-      return h('article', { className: 'ov9-expert ov9-tone-' + tone, 'data-orch': 'expert-card', 'data-orch-expert': ex.key || ex.name || '', 'data-orch-expert-state': ex.state || '', 'data-orch-lead': ex.leadId || '' },
+      const sid = ex.sessionId || ex.memberId || ''
+      const sessionRec = (st && st.sessions && sid && st.sessions[sid]) || null
+      const explicitKind = ex.kind || (sessionRec && sessionRec.kind) || ''
+      // 非编排会话不显示为成员
+      if (explicitKind && explicitKind !== 'coordinator' && explicitKind !== 'worker') return null
+      const fallbackRec = { id: sid, kind: explicitKind || 'worker', name: ex.name || '', displayName: ex.name || '', workspaceId: ex.workspaceId || '', workspaceName: ex.workspaceName || '', roleRef: ex.roleRef || '', roleLabel: ex.label || ex.roleRef || '', specialtyRef: ex.specialtyRef || '', dutyId: ex.dutyId || '', dutyTitle: ex.dutyTitle || '', parentSessionId: ex.parentSessionId || '', ownerLeadId: ex.leadId || '', lastSummary: ex.lastSummary || ex.lastUpdate || '' }
+      const rec = sessionRec ? Object.assign({}, fallbackRec, sessionRec) : fallbackRec
+      const d = sessDetailOf(st || {}, rec)
+      // 用成员台账字段兜底（summary 字段缺失时仍可展示）
+      const dWorkspace = (d.workspaceName && d.workspaceName !== '未知工作区') ? d.workspaceName : (ex.workspaceName || '未知工作区')
+      const dSession = (d.sessionName && d.sessionName !== sid) ? d.sessionName : (ex.name || d.sessionName || '—')
+      const dDutyName = (d.dutyName && d.dutyName !== '—') ? d.dutyName : (ex.dutyTitle || '—')
+      const dBadges = d.badges.length ? d.badges : ((ex.stateLabel || ex.state) ? [{ label: '状态：' + (ex.stateLabel || ex.state), tone: tone }] : [])
+      const dStats = (d.stats && d.stats !== '名下任务 0 个 · 负责项目 0 个') ? d.stats : ('参与项目 ' + String(counts.projects || threads.length || 0) + ' 个 · 任务 ' + String(counts.done || 0) + ' 完成 / 共 ' + String(counts.tasks || 0) + ' 个')
+      const threadLines = threads.map((th) => (th.projectTitle || th.projectId || '项目') + '：' + (th.taskTitle || th.lastTaskTitle || '暂无任务') + (th.stateLabel ? '（' + th.stateLabel + '）' : ''))
+      const projectNames = d.ownedProjects || threads.map((th) => th.projectTitle).filter(Boolean).join('、') || '—'
+      const relationText = '上级/所属主会话：' + (d.parentId ? (d.parentName || d.parentId) + (d.parentId ? '（' + d.parentId + '）' : '') : (ex.leadId ? '负责人 ' + ex.leadId : '无（顶级）')) + '；下级/下属成员：' + (d.childrenNames || '无') + (d.ownerLeadName ? '；所属负责人：' + d.ownerLeadName : '')
+      const toggle = (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); setOpenDetail(!openDetail) }
+      const onCardClick = (e) => { const t = e && e.target; if (t && typeof t.closest === 'function' && t.closest('button, a, input, textarea, select, summary')) return; setOpenDetail(!openDetail) }
+      const onCardKey = (e) => { if (!e) return; const t = e.target; if (t && typeof t.closest === 'function' && t.closest('button, a, input, textarea, select, summary')) return; if (e.key === 'Enter' || e.key === ' ') { if (typeof e.preventDefault === 'function') e.preventDefault(); setOpenDetail(!openDetail) } }
+      return h('article', {
+        className: 'ov9-expert ov9-tone-' + tone + ' is-clickable' + (openDetail ? ' is-open' : ''),
+        'data-orch': 'expert-card', 'data-orch-expert': ex.key || ex.name || '', 'data-orch-expert-state': ex.state || '', 'data-orch-lead': ex.leadId || '',
+        'data-orch-expert-id': sid || ex.key || '', 'data-orch-expert-open': openDetail ? 'true' : 'false',
+        tabIndex: 0, role: 'button', 'aria-expanded': openDetail ? 'true' : 'false',
+        'aria-label': (ex.name || '成员') + ' · 点击' + (openDetail ? '收起' : '展开') + '全部成员信息',
+        onClick: onCardClick, onKeyDown: onCardKey,
+      },
         h('div', { className: 'ov9-expert-top' },
           v8Avatar(ex.name, '专', 'cyan', 34),
           h('div', { className: 'ov9-expert-id' },
             h('div', { className: 'ov9-expert-name', title: ex.name || '' }, ex.name || '成员'),
             h('div', { className: 'ov9-expert-role' }, (ex.label || ex.roleRef || '成员'))),
           h('span', { className: 'ov9-led-state ov8-tone-' + tone, 'data-orch': 'expert-state', 'data-orch-expert-state': ex.state || '' }, h('span', { className: 'ov9-dot' + (ex.state === 'running' || ex.state === 'working' ? ' pulse' : '') }), h('span', null, ex.stateLabel || ex.state || '待命'))),
+        h('div', { className: 'ov9-expert-meta ov9-expert-summary-meta' },
+          h('span', { 'data-orch-expert-field': 'workspaceName' }, '工作区：' + dWorkspace),
+          h('span', null, '·'),
+          h('span', { 'data-orch-expert-field': 'sessionName' }, '会话：' + dSession),
+          h('span', null, '·'),
+          h('span', { 'data-orch-expert-field': 'dutyName' }, '职责：' + dDutyName, d.dutyArchived ? chip('已归档', 'gray') : null)),
         duty ? h('div', { className: 'ov9-expert-duty' }, openDuty ? duty : v9Clip(duty, 84),
-          duty.length > 84 ? h('button', { type: 'button', className: 'ov9-linkbtn', 'data-orch': 'expert-duty-more', 'aria-expanded': openDuty ? 'true' : 'false', onClick: () => setOpenDuty(!openDuty) }, openDuty ? '收起职责' : '查看完整职责') : null) : null,
+          duty.length > 84 ? h('button', { type: 'button', className: 'ov9-linkbtn', 'data-orch': 'expert-duty-more', 'aria-expanded': openDuty ? 'true' : 'false', onClick: (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); setOpenDuty(!openDuty) } }, openDuty ? '收起职责' : '查看完整职责') : null) : null,
         h('div', { className: 'ov9-expert-meta' },
           h('span', null, '参与项目 ' + String(counts.projects || threads.length || 0)),
           h('span', null, '·'),
           h('span', null, '任务 ' + String(counts.done || 0) + ' 完成 / 共 ' + String(counts.tasks || 0)),
           ex.lastActivityAt ? h('span', null, '· 最近活动 ' + fmt(ex.lastActivityAt)) : null),
+        h('button', { type: 'button', className: 'ov8-btn small ov9-expert-toggle', 'data-orch': 'expert-toggle', 'aria-expanded': openDetail ? 'true' : 'false', 'aria-label': (openDetail ? '收起 ' : '展开 ') + (ex.name || '成员') + ' 的全部信息', onClick: toggle }, openDetail ? '收起全部信息' : '展开全部信息'),
+        openDetail ? h('div', { className: 'orch-session-details ov9-expert-detail', 'data-orch': 'expert-details', 'data-orch-expert-id': sid || ex.key || '' },
+          sessField('所属工作区名', dWorkspace, 'workspaceName'),
+          sessField('会话名（显示名）', dSession, 'sessionName'),
+          sessField('会话ID', sid || d.id || '—', 'sessionId'),
+          sessField('主/子会话', d.kindLabel + '（' + (rec.kind || 'worker') + '）' + (ex.resident ? ' · 常驻成员' : ' · 成员'), 'kind'),
+          sessField('职责名', [dDutyName, d.dutyArchived ? chip('已归档', 'gray') : null], 'dutyName'),
+          sessField('职责状态', d.dutyArchived ? '已归档' : (d.dutyStatus === 'active' ? '生效中' : '—'), 'dutyStatus'),
+          sessFoldField('职责说明', (d.dutyDesc && d.dutyDesc !== '—') ? d.dutyDesc : (duty || '—'), 'dutyDesc'),
+          sessField('角色名', d.roleName || ex.label || '—', 'roleName'),
+          sessFoldField('角色说明', d.roleDesc, 'roleDesc'),
+          sessField('专长名', d.specialtyName || '—', 'specialtyName'),
+          sessField('专长说明', d.specialtyDesc || '—', 'specialtyDesc'),
+          sessField('父子关系', relationText, 'relation'),
+          sessField('状态与标记', dBadges.length ? dBadges.map((b) => b.label).join('、') : '无', 'badges'),
+          sessField('当前项目', d.currentProjectName || '—', 'currentProject'),
+          sessField('当前任务', d.currentTask || (threads[0] && (threads[0].taskTitle || threads[0].lastTaskTitle)) || '无', 'currentTask'),
+          sessField('项目与任务统计', dStats + (projectNames !== '—' ? '；负责项目：' + projectNames : ''), 'stats'),
+          sessField('项目与任务列表', threadLines.length ? threadLines.join('；') : '暂无参与项目', 'projectTaskList'),
+          sessField('私有记忆', sessEntryList(d.privateMemory, '无私有记忆', 'privateMemory'), 'privateMemory'),
+          sessField('私有状态', sessEntryList(d.privateState, '无私有状态', 'privateState'), 'privateState'),
+          sessField('适用共享记忆', sessEntryList(d.sharedMemory, '无适用共享记忆', 'sharedMemory'), 'sharedMemory'),
+          sessField('创建时间', fmt(d.createdAt), 'createdAt'),
+          sessField('更新时间', fmt(d.updatedAt) + (d.rawUpdatedAt && d.rawUpdatedAt !== d.updatedAt ? '（原始 updatedAt：' + fmt(d.rawUpdatedAt) + '）' : ''), 'updatedAt'),
+          sessField('最近摘要', d.lastSummary || '—', 'lastSummary')) : null,
         threads.length ? h('div', { className: 'ov9-threads' }, threads.map((th) => {
           const tTone = v9ToneForState(th.state === 'completed' ? 'done' : (th.projectStatus === 'done' ? 'done' : (th.projectStatus === 'cancelled' ? 'idle' : th.state)))
           return h('div', { key: (th.projectId || '') + ':' + (th.sessionId || ''), className: 'ov9-thread ov9-tone-' + tTone, 'data-orch': 'expert-thread', 'data-orch-project': th.projectId || '', 'data-orch-thread-state': th.state || '' },
@@ -2003,7 +2097,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ov9-thread-task' }, v9Clip(th.taskTitle || th.lastTaskTitle || '暂无活跃任务 · 待命中', 64)),
             th.progress ? h('div', { className: 'ov9-thread-prog' }, v9Clip(th.progress, 88)) : null,
             h('div', { className: 'ov9-thread-time' }, v8Icon('clock', 10), h('span', null, fmt(th.lastActivityAt || th.updatedAt)),
-              th.projectId && typeof onOpenProject === 'function' ? h('button', { type: 'button', className: 'ov9-linkbtn', disabled: busy, 'data-orch': 'expert-open-project', onClick: () => onOpenProject(th.projectId) }, '作战室 →') : null))
+              th.projectId && typeof onOpenProject === 'function' ? h('button', { type: 'button', className: 'ov9-linkbtn', disabled: busy, 'data-orch': 'expert-open-project', onClick: (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); onOpenProject(th.projectId) } }, '作战室 →') : null))
         })) : h('div', { className: 'ov9-expert-empty' }, '暂无参与项目 · 等待负责人派活'))
     }
     function V9LeadDetail(props) {
@@ -2049,6 +2143,21 @@ window.__ModuleLoader__.load({
       }
       const linkedWs = Array.isArray(lead.linkedWorkspaces) ? lead.linkedWorkspaces : []
       const linkedSess = Array.isArray(lead.linkedSessions) ? lead.linkedSessions : []
+      // v1.3 动态职责：负责会话按项目动态定义，这里只读展示（定义/改名/归档由负责会话的 orch_team 完成）
+      const duties = Array.isArray(lead.duties) ? lead.duties : []
+      const allDuties = ((st && st.duties) || []).filter((d) => d && d.leadId === lead.id && d.status !== 'archived')
+      const dutyRules = allDuties.length ? allDuties : duties
+      const dutySection = dutyRules.length ? h('div', { 'data-orch': 'lead-duties' },
+        h('div', { className: 'ov9-subhead' },
+          h('h3', { className: 'ov9-subtitle' }, '动态职责 · 按项目拆解'),
+          h('span', { className: 'ov9-subhint' }, '职责只描述工作内容，不改变权限；定义/修改由负责会话完成')),
+        h('div', { className: 'ov12-linked-grid' },
+          h('div', { className: 'ov12-linked-col', 'data-orch': 'duty-list' },
+            h('div', { className: 'ov12-linked-cap' }, v8Icon('team', 13), '职责', h('span', { className: 'ov12-linked-count' }, String(dutyRules.length))),
+            dutyRules.map((d, i) => h('div', { key: d.id || i, className: 'ov12-link-item', 'data-orch': 'duty-item' },
+              h('div', { className: 'ov12-link-body' },
+                h('div', { className: 'ov12-link-name' }, (d.title || '未命名职责') + ' · v' + (d.version || 1)),
+                d.description ? h('div', { className: 'ov12-link-meta' }, v9Clip(d.description, 120)) : null)))))) : null
       const linkedSection = (linkedWs.length || linkedSess.length) ? h('div', { 'data-orch': 'lead-linked' },
         h('div', { className: 'ov9-subhead' },
           h('h3', { className: 'ov9-subtitle' }, '关联资源 · 逻辑收编'),
@@ -2116,9 +2225,10 @@ window.__ModuleLoader__.load({
             h('h3', { className: 'ov9-subtitle' }, '成员 · 常驻在岗'),
             h('span', { className: 'ov9-subhint' }, '在岗成员 ' + experts.length + ' 人 · 每个岗位一条常驻会话，跨项目复用，忙时任务排队')),
           h('div', { className: 'ov9-expert-grid', 'data-orch': 'lead-experts', style: { marginTop: 10 } },
-            experts.length ? experts.map((ex) => h(V9ExpertCard, { key: ex.key || ex.name, ex, busy, onOpenProject: (pid) => onOpen(pid) }))
+            experts.length ? experts.map((ex) => h(V9ExpertCard, { key: ex.key || ex.name, ex, st, busy, onOpenProject: (pid) => onOpen(pid) }))
               : h('div', { className: 'ov9-lead-empty', 'data-orch': 'experts-empty' }, '名下暂无成员 · 负责人派活后会在这里固定下来'))),
         linkedSection,
+        dutySection,
         h('div', null,
           h('div', { className: 'ov9-subhead' },
             h('h3', { className: 'ov9-subtitle' }, '负责项目 · 作战节点'),
@@ -2130,6 +2240,278 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ov8-grid', style: { marginTop: 10, marginBottom: 12 } }, done.map(cardOf))) : null))
     }
 
+    // ==== 会话视图（v1.4）：每个编排会话的摘要卡片 + 可展开全部细节；5 秒轮询 state，数据有变化才重画 ====
+    const SESSION_POLL_MS = 5000
+    function orchSessionList(st) {
+      const sessions = (st && st.sessions) || {}
+      const list = Object.keys(sessions).map((k) => sessions[k]).filter((s) => s && (s.kind === 'coordinator' || s.kind === 'worker'))
+      return list.sort((a, b) => {
+        const ka = a.kind === 'coordinator' ? 0 : 1; const kb = b.kind === 'coordinator' ? 0 : 1
+        if (ka !== kb) return ka - kb
+        return String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id))
+      })
+    }
+    function sessVal(v) {
+      if (v === undefined || v === null || v === '') return '—'
+      if (typeof v === 'string') return v
+      try { return typeof v === 'object' ? JSON.stringify(v) : String(v) } catch { return String(v) }
+    }
+    function sessEntries(v) {
+      if (!v) return []
+      if (Array.isArray(v)) return v.filter((it) => it !== undefined && it !== null).map((it) => (it && typeof it === 'object' && !Array.isArray(it)) ? it : { key: '', value: it })
+      if (typeof v === 'object') return Object.keys(v).map((k) => ({ key: k, value: v[k] }))
+      return []
+    }
+    function sessMergeEntries() {
+      const out = []; const seen = {}
+      for (let i = 0; i < arguments.length; i++) {
+        for (const it of sessEntries(arguments[i])) {
+          const k = it && it.key !== undefined && it.key !== null ? String(it.key) : ''
+          if (k && seen[k]) continue
+          if (k) seen[k] = 1
+          out.push(it)
+        }
+      }
+      return out
+    }
+    function sessEntryList(entries, empty, hook) {
+      return h('div', { className: 'orch-session-entries', 'data-orch-session-field': hook || undefined },
+        entries.length ? entries.map((it, i) => h('div', { className: 'orch-session-entry', key: (it.key || 'e') + i },
+          h('span', { className: 'orch-session-entry-key' }, (it.sourceName || it.source ? '[' + (it.sourceName || it.source) + '] ' : '') + ((it.key !== undefined && it.key !== null && it.key !== '') ? String(it.key) : '条目 ' + (i + 1))),
+          h('span', { className: 'orch-session-entry-val' }, sessVal(it.value !== undefined ? it.value : it)),
+          (it.revision !== undefined || it.updatedBy) ? h('span', { className: 'orch-session-entry-meta' }, [it.revision !== undefined ? 'v' + it.revision : '', it.updatedBy ? 'by ' + it.updatedBy : ''].filter(Boolean).join(' · ')) : null)) : h('span', { className: 'orch-session-empty' }, empty || '无'))
+    }
+    function sessField(label, value, hook) {
+      return h('div', { className: 'orch-session-field', key: hook || label },
+        h('div', { className: 'orch-session-field-label' }, label),
+        h('div', { className: 'orch-session-field-value', 'data-orch-session-field': hook || undefined }, value))
+    }
+    function sessDetailOf(st, rec) {
+      st = st || {}; rec = rec || {}
+      const profiles = st.profiles || st.entities || {}
+      const pe = (profiles.sessions && rec.id && profiles.sessions[rec.id]) || {}
+      const ws = (st.workspaces && rec.workspaceId && st.workspaces[rec.workspaceId]) || {}
+      const we = (profiles.workspaces && rec.workspaceId && profiles.workspaces[rec.workspaceId]) || {}
+      const role = (st.roles && rec.roleRef && st.roles[rec.roleRef]) || {}
+      const specialty = (st.specialties && rec.specialtyRef && st.specialties[rec.specialtyRef]) || {}
+      const card = pe.roleCard || rec.roleCard || we.roleCard || {}
+      const sd = (st.sessionDetails && rec.id && st.sessionDetails[rec.id]) || {}
+      const duties = Array.isArray(st.duties) ? st.duties : Object.keys(st.duties || {}).map((k) => st.duties[k])
+      // P1: 只认会话自身的 dutyId（sd.dutyId / rec.dutyId）；不用 duties.leadId/sessionId 回退，避免把下属职责错显到主会话
+      const ownDutyId = sd.dutyId || rec.dutyId || ''
+      const duty = ownDutyId ? (duties.find((d) => d && d.id === ownDutyId) || {}) : {}
+      const allSessions = (st.sessions && Object.keys(st.sessions).map((k) => st.sessions[k])) || []
+      const parentId = sd.parentSessionId || rec.parentSessionId || ''
+      const parent = parentId ? (allSessions.find((s) => s && s.id === parentId) || null) : null
+      const parentName = sd.parentSessionName || (parent ? (parent.displayName || parent.name || parent.id) : '')
+      const children = allSessions.filter((s) => s && s.id !== rec.id && (s.parentSessionId === rec.id || s.ownerLeadId === rec.id))
+      const allTasks = Array.isArray(st.tasks) ? st.tasks : Object.keys(st.tasks || {}).map((k) => st.tasks[k])
+      const ownedProjects = Object.keys(st.projects || {}).map((k) => st.projects[k]).filter((p) => p && (p.ownerSessionId === rec.id || p.leadSessionId === rec.id))
+      const directTasks = allTasks.filter((t) => t && (t.sessionId === rec.id || t.parentSessionId === rec.id))
+      const sdProjectIds = Array.isArray(sd.projectIds) ? sd.projectIds : []
+      const statusCount = {}
+      for (const t of directTasks) { const s = (t && t.status) || 'unknown'; statusCount[s] = (statusCount[s] || 0) + 1 }
+      let stats
+      const projectCount = sd.projectCount !== undefined ? sd.projectCount : (sdProjectIds.length || ownedProjects.length)
+      if (sd.taskCounts && typeof sd.taskCounts === 'object') {
+        const tc = sd.taskCounts
+        stats = '名下任务 ' + (tc.total !== undefined ? tc.total : directTasks.length) + ' 个 · 进行中 ' + (tc.active || 0) + ' · 已完成 ' + (tc.done || 0) + ' · 失败 ' + (tc.failed || 0) + ' · 已取消 ' + (tc.cancelled || 0) + ' · 负责项目 ' + projectCount + ' 个'
+      } else {
+        const statsArr = ['名下任务 ' + directTasks.length + ' 个']
+        const seenSt = {}
+        for (const k of Object.keys(STATUS)) { seenSt[k] = 1; if (statusCount[k]) statsArr.push((STATUS[k][0] || k) + ' ' + statusCount[k]) }
+        for (const k of Object.keys(statusCount)) if (!seenSt[k]) statsArr.push(k + ' ' + statusCount[k])
+        statsArr.push('负责项目 ' + projectCount + ' 个')
+        stats = statsArr.join(' · ')
+      }
+      // P2: 当前项目只认 projectId/projectTitle；无 projectId 时优先进行中项目（open/in_progress/running/active），否则「—」
+      const curProjId = sd.projectId || rec.projectId || ''
+      const currentProject = curProjId ? ((st.projects && st.projects[curProjId]) || null) : null
+      const activeOwned = ownedProjects.filter((p) => p && ['in_progress', 'running', 'open', 'active'].includes(p.status))
+      let currentProjectName = sd.projectTitle || ''
+      if (!currentProjectName && currentProject) currentProjectName = (currentProject.title || currentProject.name || currentProject.id) + (currentProject.status ? '（' + currentProject.status + '）' : '')
+      if (!currentProjectName && !curProjId && activeOwned.length) currentProjectName = activeOwned.map((p) => (p.title || p.name || p.id) + (p.status ? '（' + p.status + '）' : '')).join('、')
+      if (!currentProjectName) currentProjectName = '—'
+      const wsName = sd.workspaceName || rec.workspaceName || ws.name || ws.title || we.title || we.name || rec.workspaceId || '未知工作区'
+      const sessionName = sd.displayName || sd.name || rec.displayName || rec.name || pe.title || pe.name || rec.id || '(未命名会话)'
+      const roleName = sd.roleName || sd.roleLabel || rec.roleLabel || role.label || role.name || card.label || card.name || '—'
+      const roleLabel = sd.roleLabel || rec.roleLabel || role.label || card.label || ''
+      const roleDesc = role.instructions || card.instructions || pe.instructions || '—'
+      const specialtyName = sd.specialtyLabel || sd.specialtyName || rec.specialtyLabel || [specialty.label, specialty.name].filter(Boolean).join(' · ') || '—'
+      const specialtyDesc = specialty.description || specialty.instructions || '—'
+      const kind = rec.kind || sd.kind || ''
+      const explicitDutyName = sd.dutyName || sd.dutyTitle || rec.dutyTitle || duty.title || pe.dutyTitle || ''
+      const dutyRoleFallback = !explicitDutyName
+      // P1/P6: 无职责→角色名或「—」；旧 worker 按角色回退时标注（按角色）
+      const dutyName = (explicitDutyName || roleLabel || roleName || '—') + (dutyRoleFallback && kind === 'worker' ? '（按角色）' : '')
+      const dutyDesc = sd.dutyDescription || rec.dutyDescription || duty.description || pe.dutyDescription || '—'
+      // 职责归档状态：dutyArchived=true 或 dutyStatus='archived'；字段缺失时视为非归档
+      const dutyStatus = sd.dutyStatus || rec.dutyStatus || null
+      const dutyArchived = sd.dutyArchived === true || rec.dutyArchived === true || dutyStatus === 'archived'
+      const badges = []
+      if (sd.stateLabel) badges.push({ label: '状态：' + sd.stateLabel, tone: ['lost', 'failed', 'blocked'].includes(sd.state) ? 'red' : (sd.state === 'running' ? 'blue' : 'gray') })
+      else if (rec.status) badges.push({ label: '状态：' + rec.status, tone: 'blue' })
+      if (sd.resident) badges.push({ label: '常驻', tone: 'green' })
+      if (sd.seat !== undefined && sd.seat !== null) badges.push({ label: '席位 ' + sd.seat, tone: 'purple' })
+      if (sd.archived || rec.archived) badges.push({ label: '已归档', tone: 'gray' })
+      if (sd.retiredAt || rec.retiredAt) badges.push({ label: '已退役', tone: 'gray' })
+      if (sd.locked || rec.locked) badges.push({ label: '名称锁定', tone: 'amber' })
+      if (sd.lost || rec.lost) badges.push({ label: '失联', tone: 'red' })
+      if (sd.frozen || rec.frozen) badges.push({ label: '已冻结', tone: 'gray' })
+      return {
+        id: rec.id, kind: rec.kind || sd.kind, kindLabel: (rec.kind || sd.kind) === 'coordinator' ? '主会话' : '子会话',
+        workspaceId: sd.workspaceId || rec.workspaceId || '', workspaceName: wsName, sessionName,
+        roleName, roleLabel, roleDesc, specialtyName, specialtyDesc, dutyName, dutyDesc, dutyStatus, dutyArchived,
+        parentId, parentName, ownerLeadName: sd.ownerLeadName || '',
+        childrenNames: children.map((s) => (s.displayName || s.name || s.id)).join('、'),
+        badges,
+        currentProjectName,
+        currentProjectId: curProjId,
+        stats,
+        currentTask: sd.currentTaskTitle || '',
+        ownedProjects: ownedProjects.map((p) => p.title || p.name || p.id).join('、'),
+        privateMemory: sessMergeEntries(sd.memory, rec.memory, pe.memory, rec.privateMemory),
+        privateState: sessMergeEntries(sd.stateEntries, rec.stateEntries, pe.stateEntries, rec.state, rec.privateState),
+        sharedMemory: sessMergeEntries(sd.sharedMemory, ws.memory, we.memory, we.sharedMemory, ws.sharedMemory),
+        createdAt: sd.createdAt || rec.createdAt || pe.createdAt || '',
+        updatedAt: sd.lastUpdateAt || rec.lastUpdateAt || pe.lastUpdateAt || sd.updatedAt || rec.updatedAt || pe.updatedAt || '',
+        rawUpdatedAt: sd.updatedAt || rec.updatedAt || pe.updatedAt || '',
+        lastSummary: sd.lastSummary || rec.lastSummary || pe.lastSummary || pe.summary || sd.lastUpdate || rec.lastUpdate || pe.lastUpdate || ''
+      }
+    }
+    function sessViewSig(st) {
+      st = st || {}
+      const profiles = st.profiles || st.entities || {}
+      const sessions = {}; const extras = {}; const tasks = {}; const projects = {}; const details = {}
+      const list = orchSessionList(st)
+      for (const s of list) {
+        sessions[s.id] = s
+        if (st.sessionDetails && st.sessionDetails[s.id]) details[s.id] = st.sessionDetails[s.id]
+        if (s.workspaceId) {
+          extras['w:' + s.workspaceId] = (st.workspaces && st.workspaces[s.workspaceId]) || null
+          extras['we:' + s.workspaceId] = (profiles.workspaces && profiles.workspaces[s.workspaceId]) || null
+        }
+        extras['pe:' + s.id] = (profiles.sessions && profiles.sessions[s.id]) || null
+      }
+      const allProjects = st.projects || {}
+      for (const id of Object.keys(allProjects)) {
+        const p = allProjects[id]
+        if (p && (sessions[p.ownerSessionId] || sessions[p.leadSessionId] || sessions[p.sessionId])) projects[id] = p
+      }
+      const allTasks = Array.isArray(st.tasks) ? st.tasks : Object.keys(st.tasks || {}).map((k) => st.tasks[k])
+      for (const t of allTasks) {
+        if (t && (sessions[t.sessionId] || projects[t.projectId])) tasks[t.id] = t
+      }
+      try {
+        return JSON.stringify({ sessions, details, extras, projects, tasks, roles: st.roles || {}, specialties: st.specialties || {}, duties: st.duties || [] })
+      } catch { return String(Date.now()) }
+    }
+    function sessFoldField(label, value, hook) {
+      const text = value === undefined || value === null || value === '' ? '—' : String(value)
+      return h('div', { className: 'orch-session-field', key: hook || label },
+        h('div', { className: 'orch-session-field-label' }, label),
+        h('details', { className: 'orch-session-fold', 'data-orch-session-fold': hook || undefined },
+          h('summary', null, '展开查看完整说明'),
+          h('div', { className: 'orch-session-field-value', 'data-orch-session-field': hook || undefined }, text)))
+    }
+    function SessionCard(props) {
+      const { st, rec, open, onToggle } = props
+      const d = sessDetailOf(st, rec)
+      return h('div', { className: 'orch-session-card', 'data-orch': 'session-card', 'data-orch-session-id': rec.id, 'data-orch-session-kind': rec.kind },
+        h('div', { className: 'orch-session-card-main' },
+          h('div', { style: { minWidth: 0, flex: '1 1 320px' } },
+            h('div', { className: 'orch-session-card-title' },
+              h('span', { className: 'orch-session-name', 'data-orch-session-field': 'sessionName' }, d.sessionName),
+              chip(d.kindLabel, rec.kind === 'coordinator' ? 'purple' : 'blue'),
+              d.badges.map((b, i) => chip(b.label, b.tone))),
+            h('div', { className: 'orch-session-card-meta' },
+              h('span', null, h('b', null, '工作区：'), h('span', { 'data-orch-session-field': 'workspaceName' }, d.workspaceName)),
+              h('span', null, h('b', null, '职责：'), h('span', { 'data-orch-session-field': 'dutyName' }, d.dutyName), d.dutyArchived ? chip('已归档', 'gray') : null),
+              h('span', null, h('b', null, '角色：'), h('span', { 'data-orch-session-field': 'roleName' }, d.roleLabel && d.roleLabel !== d.roleName ? d.roleLabel + ' / ' + d.roleName : d.roleName)),
+              h('span', null, h('b', null, '专长：'), h('span', { 'data-orch-session-field': 'specialtyName' }, d.specialtyName))),
+            d.lastSummary ? h('div', { className: 'orch-session-brief', 'data-orch-session-field': 'summaryBrief' }, d.lastSummary) : null),
+          h('button', { type: 'button', className: 'orch-btn small', 'data-orch': 'session-toggle', 'data-orch-session-id': rec.id, 'aria-expanded': open ? 'true' : 'false', 'aria-label': (open ? '收起 ' : '展开 ') + d.sessionName + ' 的全部细节', onClick: onToggle }, open ? '收起细节' : '展开全部细节')),
+        open ? h('div', { className: 'orch-session-details', 'data-orch': 'session-details', 'data-orch-session-id': rec.id },
+          sessField('所属工作区名', d.workspaceName, 'workspaceName'),
+          sessField('会话名（显示名）', d.sessionName, 'sessionName'),
+          sessField('会话ID', d.id, 'sessionId'),
+          sessField('主/子会话', d.kindLabel + '（' + d.kind + '）', 'kind'),
+          sessField('职责名', [d.dutyName, d.dutyArchived ? chip('已归档', 'gray') : null], 'dutyName'),
+          sessFoldField('职责说明', d.dutyDesc, 'dutyDesc'),
+          sessField('角色名', d.roleName, 'roleName'),
+          sessFoldField('角色说明', d.roleDesc, 'roleDesc'),
+          sessField('专长名', d.specialtyName, 'specialtyName'),
+          sessField('专长说明', d.specialtyDesc, 'specialtyDesc'),
+          sessField('父子关系', (d.parentId ? '上级：' + (d.parentName || d.parentId) + '（' + d.parentId + '）' : '上级：无（顶级）') + '；下级：' + (d.childrenNames || '无') + (d.ownerLeadName ? '；所属负责人：' + d.ownerLeadName : ''), 'relation'),
+          sessField('状态与标记', d.badges.length ? d.badges.map((b) => b.label).join('、') : '无', 'badges'),
+          sessField('当前项目', d.currentProjectName || '无', 'currentProject'),
+          sessField('当前任务', d.currentTask || '无', 'currentTask'),
+          sessField('项目与任务统计', d.stats + (d.ownedProjects ? '；负责项目：' + d.ownedProjects : ''), 'stats'),
+          sessField('私有记忆', sessEntryList(d.privateMemory, '无私有记忆', 'privateMemory'), 'privateMemory'),
+          sessField('私有状态', sessEntryList(d.privateState, '无私有状态', 'privateState'), 'privateState'),
+          sessField('适用共享记忆', sessEntryList(d.sharedMemory, '无适用共享记忆', 'sharedMemory'), 'sharedMemory'),
+          sessField('创建时间', fmt(d.createdAt), 'createdAt'),
+          sessField('更新时间', fmt(d.updatedAt) + (d.rawUpdatedAt && d.rawUpdatedAt !== d.updatedAt ? '（原始 updatedAt：' + fmt(d.rawUpdatedAt) + '）' : ''), 'updatedAt'),
+          sessField('最近摘要', d.lastSummary || '—', 'lastSummary')) : null)
+    }
+    function SessionView(props) {
+      const st = props.st || {}
+      const [live, setLive] = useState(null)
+      const [openMap, setOpenMap] = useState({})
+      useEffect(() => {
+        let stopped = false
+        let lastSig = sessViewSig(st)
+        const poll = async () => {
+          try {
+            const full = await fetchJson('state')
+            if (!full || typeof full !== 'object') return
+            const sig = sessViewSig(full)
+            if (stopped || sig === lastSig) return
+            lastSig = sig
+            setLive(full)
+          } catch { /* 容错：保留上一次数据 */ }
+        }
+        poll()
+        const timer = setInterval(poll, SESSION_POLL_MS)
+        return () => { stopped = true; clearInterval(timer) }
+      }, [])
+      const data = live || st
+      const list = orchSessionList(data)
+      const toggle = (id) => setOpenMap((prev) => Object.assign({}, prev, { [id]: !prev[id] }))
+      return h('section', { className: 'orch-session-view', 'data-orch': 'sessions', 'aria-label': '编排会话' },
+        h('div', { className: 'ov8-sec-head' },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+            h('h2', { className: 'ov8-sec-title' }, v8Icon('lead', 17), h('span', null, '会话 · 全部细节')),
+            h('span', { className: 'ov8-sec-count' }, list.length + ' 个编排会话')),
+          h('span', { className: 'orch-muted', 'data-orch': 'session-poll-note' }, '默认摘要 · 点开看全部细节 · 每 5 秒自动刷新，有变化才重画')),
+        list.length ? h('div', { className: 'orch-session-list' }, list.map((rec) => h(SessionCard, { key: rec.id, st: data, rec, open: !!openMap[rec.id], onToggle: () => toggle(rec.id) }))) : h('div', { className: 'ov8-empty', 'data-orch': 'sessions-empty' }, '暂无编排会话。只展示主会话与子会话，非编排会话不在此列出。'))
+    }
+    const SESSION_CSS = [
+      '.orch-session-view { margin-bottom:18px; }',
+      '.orch-session-list { display:flex; flex-direction:column; gap:10px; margin-top:10px; }',
+      '.orch-session-card { border:1px solid #2b303b; border-radius:12px; background:linear-gradient(145deg, rgba(31,35,43,.96), rgba(24,27,34,.96)); padding:13px 15px; }',
+      '.orch-session-card-main { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; flex-wrap:wrap; }',
+      '.orch-session-card-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }',
+      '.orch-session-name { font-size:14px; font-weight:640; color:#e7e9ee; overflow-wrap:anywhere; }',
+      '.orch-session-card-meta { display:flex; gap:6px 16px; flex-wrap:wrap; margin-top:7px; color:#9aa6ba; font-size:12px; line-height:1.6; }',
+      '.orch-session-card-meta b { color:#7f8ba0; font-weight:500; }',
+      '.orch-session-brief { color:#b7c1d2; font-size:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:6px; display:-webkit-box; -webkit-line-clamp:3; line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; max-height:4.95em; }',
+      '.orch-session-fold summary { cursor:pointer; color:#8fa3c8; font-size:12px; user-select:none; }',
+      '.orch-session-fold[open] summary { margin-bottom:4px; }',
+      '.orch-session-details { margin-top:12px; padding-top:12px; border-top:1px dashed #333a48; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 18px; }',
+      '.orch-session-field { min-width:0; }',
+      '.orch-session-field-label { color:#8090a8; font-size:11px; margin-bottom:3px; }',
+      '.orch-session-field-value { color:#cfd6e3; font-size:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }',
+      '.orch-session-entries { display:flex; flex-direction:column; gap:5px; }',
+      '.orch-session-entry { display:flex; gap:6px; flex-wrap:wrap; align-items:baseline; }',
+      '.orch-session-entry-key { color:#a9bdff; font-family:ui-monospace,Consolas,monospace; font-size:11px; }',
+      '.orch-session-entry-val { color:#c7cfdd; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }',
+      '.orch-session-entry-meta { color:#7d889b; font-size:10px; }',
+      '.orch-session-empty { color:#7d889b; font-size:12px; }',
+      '.ov9-expert.is-clickable { cursor:pointer; } .ov9-expert.is-clickable:hover { box-shadow:0 0 0 1px rgba(96,165,250,.35), inset 0 0 28px rgba(34,211,238,.04); } .ov9-expert.is-open { box-shadow:0 0 0 1px rgba(96,165,250,.5), inset 0 0 28px rgba(34,211,238,.05); }',
+      '.ov9-expert-toggle { align-self:flex-start; } .ov9-expert-detail { width:100%; margin-top:8px; padding-top:12px; border-top:1px dashed #333a48; } .ov9-expert-detail .orch-session-details { margin-top:0; } .ov9-expert-summary-meta { margin-top:0; }',
+      '@media (max-width:760px) { .orch-session-details { grid-template-columns:1fr; } }'
+    ].join('\n')
     function Workbench(props) {
       const [snap, setSnap] = useState(snapshot)
       const [busy, setBusy] = useState(false)
@@ -2472,7 +2854,8 @@ window.__ModuleLoader__.load({
             h('span', { className: 'ov11-hud-label' }, c.label))))) : null
       const viewTabs = (onboarded && st.mainWorkspaceId) ? h('div', { className: 'ov9-viewtabs', 'data-orch': 'view-tabs', role: 'tablist', 'aria-label': '视图切换' },
         h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'leads' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'leads' ? ' active' : ''), 'data-orch-view': 'leads', onClick: () => { setView('leads'); setLeadId(null) } }, v8Icon('lead', 15), h('span', null, '负责人'), h('span', { className: 'ov9-tab-count' }, leads.length)),
-        h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'projects' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'projects' ? ' active' : ''), 'data-orch-view': 'projects', onClick: () => { setView('projects'); setLeadId(null) } }, v8Icon('spark', 15), h('span', null, '全部项目'), h('span', { className: 'ov9-tab-count' }, projects.length))) : null
+        h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'projects' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'projects' ? ' active' : ''), 'data-orch-view': 'projects', onClick: () => { setView('projects'); setLeadId(null) } }, v8Icon('spark', 15), h('span', null, '全部项目'), h('span', { className: 'ov9-tab-count' }, projects.length)),
+        h('button', { type: 'button', role: 'tab', 'aria-selected': curView === 'sessions' ? 'true' : 'false', className: 'ov9-tab' + (curView === 'sessions' ? ' active' : ''), 'data-orch-view': 'sessions', onClick: () => { setView('sessions'); setLeadId(null) } }, v8Icon('lead', 15), h('span', null, '会话'), h('span', { className: 'ov9-tab-count', 'data-orch': 'session-count' }, orchSessionList(st).length))) : null
       const noticeBar = notice && notice.text ? h('div', { className: 'ov9-notice', 'data-orch': 'notice', role: 'status' },
         h('span', null, notice.text),
         h('span', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
@@ -2519,7 +2902,7 @@ window.__ModuleLoader__.load({
         },
       }) : null
       return h('div', { className: 'orch-wb ov8', 'data-orch': 'workbench', 'data-orch-view-active': curView },
-        h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS),
+        h('style', null, CSS + ' ' + V8_CSS + ' ' + V9_CSS + ' ' + SESSION_CSS),
         h('div', { className: 'ov8-wrap' },
           brandHead,
           h(Banner, { snap }),
@@ -2532,7 +2915,8 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ov8-decide-list' }, decideCards)) : null,
           onboarded && st.mainWorkspaceId && curView === 'leads' && !curLead ? leadsSection : null,
           onboarded && st.mainWorkspaceId && curView === 'leads' && curLead ? detailSection : null,
-          onboarded && st.mainWorkspaceId && curView === 'projects' ? h(React.Fragment, null, h(V8Kpis, { kpis, filter, onFilter: setFilter }), projectsSection) : null),
+          onboarded && st.mainWorkspaceId && curView === 'projects' ? h(React.Fragment, null, h(V8Kpis, { kpis, filter, onFilter: setFilter }), projectsSection) : null,
+          onboarded && st.mainWorkspaceId && curView === 'sessions' ? h(SessionView, { st }) : null),
         room,
         modalFields)
     }
@@ -2645,7 +3029,7 @@ window.__ModuleLoader__.load({
       el.textContent = buildBadgeCss(mainId, legacySessions, leadWait)
     }
     if (typeof globalThis !== 'undefined' && globalThis.__ORCH_CLIENT_TEST__) {
-      globalThis.__ORCH_CLIENT_TEST__ = { V10LeadCard, v10PopoverLayout, v10PopoverStyle, v10CanPortal, v10LeadTone, v10LeadStateText, ArchivesPanel, mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState, computeSidebarHidden, buildSidebarHideCss, updateSidebarHidden, readShowArchivedHidden, writeShowArchivedHidden, onShowArchivedHidden, SHOW_ARCHIVED_KEY, readShowInternal, writeShowInternal, onShowInternal, SHOW_INTERNAL_KEY, SidebarVisibilityPanel }
+      globalThis.__ORCH_CLIENT_TEST__ = { V10LeadCard, v10PopoverLayout, v10PopoverStyle, v10CanPortal, SessionView, SessionCard, sessDetailOf, sessViewSig, orchSessionList, SESSION_POLL_MS, SESSION_CSS, v10LeadTone, v10LeadStateText, ArchivesPanel, mergeSummary, buildBadgeCss, LeadWaitPanel, Overview, TaskDetail, TasksTab, InboxTab, AuditTab, Page, STATUS, KINDS, RoleProposalPanel, SpecialtiesPanel, ProfilesTab, ProjectsPanel, ACCESS, Workbench, WorkbenchOverlay, MainPanelWindow, HeaderReturn, projectStatusMeta, ownerStats, progressOf, readView, writeView, VIEW_KEY, v8StateMeta, v8Signal, v8DeriveSignal, v8WaitingPills, v8Kpis, v8MatchFilter, v8PauseAction, v8Lanes, v8Clip, v8SessionKey, V8Badge, V8Kpis, V8Team, V8Card, ProjectRoom, V8_STATE_META, V8_FILTER_LABEL, V9_CSS, V9LeadCard, V9LeadDetail, V9ExpertCard, V9LeadState, v9Leads, v9Clip, v9CleanName, v9LeadStateLabel, v9ToneForState, computeSidebarHidden, buildSidebarHideCss, updateSidebarHidden, readShowArchivedHidden, writeShowArchivedHidden, onShowArchivedHidden, SHOW_ARCHIVED_KEY, readShowInternal, writeShowInternal, onShowInternal, SHOW_INTERNAL_KEY, SidebarVisibilityPanel }
     }
     return {
       inject: ['slots', 'contextMenus', 'uiWorkspace', 'layout'],

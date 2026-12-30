@@ -1,0 +1,105 @@
+{
+  "taskId": "task_ef751977ec",
+  "title": "成员会话层级只读调查证据",
+  "generatedAt": "2026-12-29T05:29:59.430Z",
+  "conclusion": "四个被 orch_dispatch 复用的成员会话与协调者会话的 DSH 持久化 header 均为普通顶层会话（无 origin/parentSession，delegationDepth=0）。",
+  "headers": [
+    {
+      "id": "09d8ccf8-c4f1-42ae-9d52-9030b997349d",
+      "origin": null,
+      "parentSession": null,
+      "delegationDepth": 0,
+      "cwd": "E:\\dshworkspacefor3\\dsh-use",
+      "agentPreset": "ptc"
+    },
+    {
+      "id": "da7d46fb-1d31-42ea-9ba6-64c6be9f3026",
+      "origin": null,
+      "parentSession": null,
+      "delegationDepth": 0,
+      "cwd": "E:\\dshworkspacefor3\\dsh-use",
+      "agentPreset": "ptc"
+    },
+    {
+      "id": "c3adf796-2c2e-4f04-81cc-43b7e9dc28f4",
+      "origin": null,
+      "parentSession": null,
+      "delegationDepth": 0,
+      "cwd": "E:\\dshworkspacefor3\\dsh-use",
+      "agentPreset": "ptc"
+    },
+    {
+      "id": "dc752ecb-c62d-487d-a8e2-4b58a8aa6aea",
+      "origin": null,
+      "parentSession": null,
+      "delegationDepth": 0,
+      "cwd": "E:\\dshworkspacefor3\\dsh-use",
+      "agentPreset": "ptc"
+    },
+    {
+      "id": "session-e9cdda72-a6b0-48a5-95bb-2be038a93cab",
+      "origin": null,
+      "parentSession": null,
+      "delegationDepth": 0,
+      "cwd": "E:\\dshworkspacefor3\\dsh-use",
+      "agentPreset": "ptc"
+    }
+  ],
+  "sourceCitations": [
+    {
+      "file": "dsh-orchestrator/index.js",
+      "lines": "2194,2200,2302,2333,2336",
+      "note": "dispatchDynamicTeam → createWorkerSession；仅在编排 state.sessions 写 parentSessionId；agents.create meta 只有 cwd/agentPreset；随后 attachSession 加入原生工作区"
+    },
+    {
+      "file": "@deepseek-ai/dsh-session/src/types.ts",
+      "lines": "118,133,139",
+      "note": "SessionHeader.parentSession/origin/delegationDepth 均为 readonly；注释明确 absence 表示普通会话"
+    },
+    {
+      "file": "@deepseek-ai/dsh-agent/src/index.ts",
+      "lines": "67-88,454",
+      "note": "CreateAgentOptions.meta 支持 parentSession/origin/delegationDepth；agents.create 只是创建 Agent/Session"
+    },
+    {
+      "file": "@deepseek-ai/dsh-subagent/src/index.ts",
+      "lines": "275-291",
+      "note": "startActivation 要求 exact live parent agent；continuable provider 交给 manager.startLocal"
+    },
+    {
+      "file": "@deepseek-ai/dsh-subagent/src/child-agent.ts",
+      "lines": "127-143",
+      "note": "childSessionMeta 写入 parentSession、origin=subagent、delegationDepth"
+    },
+    {
+      "file": "@deepseek-ai/dsh-subagent/src/manager.ts",
+      "lines": "362-366,420-430,1052",
+      "note": "创建 descriptor，subagent/catalog 事件，agents.create 使用带 origin/parent 的 meta"
+    },
+    {
+      "file": "@deepseek-ai/dsh-subagent/src/catalog.ts",
+      "lines": "149-162",
+      "note": "establishCatalogChild 向父会话追加 subagent/catalog 事件"
+    },
+    {
+      "file": "@deepseek-ai/dsh-client-ui-workspace/src/client/tree.ts",
+      "lines": "249-255",
+      "note": "sessionVisible 对 origin=subagent/side 返回 false，故不会成为工作区顶层行"
+    },
+    {
+      "file": "@deepseek-ai/dsh-api-session-controller/src/agent.ts",
+      "lines": "100-113",
+      "note": "origin=subagent 的会话归 subagent 路由，generic Session 路由拒绝"
+    },
+    {
+      "file": "@deepseek-ai/dsh-api-session-controller/src/commands.ts",
+      "lines": "230-310",
+      "note": "fork 只接受 origin=side 并创建新会话，不能把既有会话原地改父"
+    },
+    {
+      "file": "@deepseek-ai/dsh-api-session-controller/src/list.ts",
+      "lines": "110-124,342-355",
+      "note": "list 收 live 或 cwd 冷会话；listFields 只是透传 parentSession/origin"
+    }
+  ]
+}

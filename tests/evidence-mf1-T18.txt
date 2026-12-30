@@ -1,0 +1,67 @@
+MF1 收尾空引用修复证据（T18，2026-12-30）
+仓库：E:\dshworkspacefor3\dsh-use\dsh-orchestrator
+
+一、改动
+- index.js L1807-1816：sendMessage 成功后先把 subagentActivated/subagentActivatedAt/subagentMessageId 落账并 save；watchAgent/audit/act.result hook 全部 try/catch 包裹不再抛错；act.result 用 act && 判空（恢复分支 act 为 undefined 不再 TypeError）；返回的 dispose 在 act 不存在时回退 runtime.handle.dispose 或 no-op。
+- index.js L1621-1625：deliverPending 首任务分支拿到发送结果后先标记 msg.deliveredAt/messageId 并 save，再做 addTaskMessage/watchAgent（try/catch 包裹），收尾异常不会让消息回退未投递。
+- index.js L1663-1666：deliverPending 异常分支增加幂等兜底：若目标子会话已 subagentActivated 且记录 subagentMessageId，则按已投递落账，不进入重试重发。
+- tests/test-subagent-members.mjs：subcold/subdup 在真实任务发送后等待 2600ms（> deliveryRetryMs=1000）再断言：真实任务消息仅 1 次、child 执行仅 1 次、subagentActivated=true、msg.deliveredAt/messageId 已记录、deliveryError undefined、deliveryFailures 0、无 TypeError/cannot read properties/deliverPending error 告警；新增 18 条断言（137→155）。
+- 证据数字更正：T13、T17 的 test-v04-protocol 断言数改为本次实跑 489。
+
+二、命令与原始输出
+1) node tests/test-subagent-members.mjs
+test-subagent-members all passed, assertions: 155
+
+2) node tests/test-v04-protocol.mjs
+[dsh-orchestrator] ready C:\Users\admin\AppData\Local\Temp\dsh-orchestrator-v04-Tidh8B\data main=unset
+[dsh-orchestrator] coordinator adopted coord-v4 ws-1
+[dsh-orchestrator] role workspace created developer ws-2 首次派发时建立该长期职责的持久工作区
+[dsh-orchestrator] role workspace created reviewer ws-3 首次派发时建立该长期职责的持久工作区
+[dsh-orchestrator] role workspace created researcher ws-4 首次派发时建立该长期职责的持久工作区
+[dsh-orchestrator] ready C:\Users\admin\AppData\Local\Temp\dsh-orchestrator-v04-Tidh8B\data main=ws-1
+[dsh-orchestrator] legacy session promoted to coordinator legacy-1 ws-5
+[dsh-orchestrator] ready C:\Users\admin\AppData\Local\Temp\dsh-orchestrator-v04-Tidh8B\data main=ws-5
+v0.4 protocol OK — 489 assertions
+
+3) node tests/test-v101.mjs
+test-v101 passed, assertions: 99
+
+4) node scripts/run-tests.mjs
+dsh-orchestrator test runner: 30 file(s), node v24.18.0
+PASS test-bili-context-tools.mjs         262ms
+PASS test-entity-base.mjs                 67ms
+PASS test-ptc-sdk-bili-integration.mjs    114ms
+PASS test-subagent-members.mjs          6083ms
+PASS test-v03-integration.mjs           2434ms
+PASS test-v04-protocol.mjs              4523ms
+PASS test-v05-client.mjs                  87ms
+PASS test-v05.mjs                      12865ms
+PASS test-v06-client.mjs                 138ms
+PASS test-v06.mjs                       4313ms
+PASS test-v061.mjs                      5191ms
+PASS test-v07-client.mjs               15252ms
+PASS test-v07.mjs                      45006ms  timeout after pass marker (known non-exiting test)
+PASS test-v08-client.mjs                 276ms
+PASS test-v08.mjs                       3938ms
+PASS test-v09-client.mjs                1355ms
+PASS test-v09.mjs                       3848ms
+PASS test-v10-client.mjs                 191ms
+PASS test-v10.mjs                       6261ms
+PASS test-v101-client.mjs                261ms
+PASS test-v101.mjs                        61ms
+PASS test-v11-client.mjs                  63ms
+PASS test-v11.mjs                      11620ms
+PASS test-v12-client.mjs                  79ms
+PASS test-v12-reconcile-race.mjs        5993ms
+PASS test-v12.mjs                       5068ms
+PASS test-v13-client.mjs                 249ms
+PASS test-v13.mjs                       5657ms
+PASS test-v131-client-sessions.mjs       137ms
+PASS test-v131-session-details.mjs       384ms
+
+tests: 30, passed: 30, failed: 0
+
+三、残余风险
+- 仅改 index.js 与 tests，未重载/重启 3081、未新建成员。
+- 真实 DSH 3081 未实测，仍为本地 mock 单测覆盖；恢复分支 dispose 在无 handle 时为 no-op（不拥有新 handle）。
+- R-A/B/C 仍为既有残余风险。

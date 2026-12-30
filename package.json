@@ -1,8 +1,8 @@
 {
   "name": "dsh-orchestrator",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
-  "description": "把 DeepSeek Harness 主工作区变成 AI 项目指挥台：负责会话、岗位成员、项目与任务、权限与交付治理的 DSH 可插拔插件。",
+  "description": "把 DeepSeek Harness 主工作区变成 AI 项目指挥台：动态团队与统一档案（人设、记忆、状态、权限视图、关系）、负责会话、项目与任务、权限与交付治理的 DSH 可插拔插件。",
   "keywords": [
     "dsh",
     "deepseek-harness",

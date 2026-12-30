@@ -1,0 +1,28 @@
+MF1 修复证据（T17，2026-12-29）
+仓库：E:\dshworkspacefor3\dsh-use\dsh-orchestrator
+
+一、改动
+- index.js startSubagentActivation（约 L1707-1830）：
+  - L1741 增加 recovering 标记，区分“新创建 / 冷态恢复”。
+  - L1759 捕获 startActivation 的 DUPLICATE_CHILD / already exists，置 rec.subagentCreated=true、subagentActivated=false 并转入恢复，不重复 startActivation。
+  - L1770 起恢复路径：用 sessionData.open(id,{mode:'read'}).readEvents() 确认持久化；不在线时用 sub.sendMessage(parent, childId, [bootstrap 文本]) 唤醒（非任务占位，不写 assigned，不标 activated），补 runtime，随后 configureAgent + applyTaskPermission 回读成功后才 sendMessage 投真实任务；权限失败保持 blocked、不标 activated、不写 assigned。
+  - L1790 audit member-subagent-recovered。
+  - 恢复后 child 若仍不在线或持久化记录不存在则抛错退避，不重复投真实任务。
+- tests/test-subagent-members.mjs：
+  - mock sendMessage 支持从 world.sessions 恢复 offline child（calls.restores 计数）。
+  - 新增 subcold 场景：权限失败 blocked -> unload -> loadAt(dir) 清 RT/子会话离线 -> retry：activations=1、恢复唤醒 sendMessage>=1、真实任务文本仅 1 条、permission='workspace'、任务 running、subagentActivated=true。
+  - 新增 subdup 场景：mock startActivation 制造已持久化 child 后抛 DUPLICATE_CHILD -> 回退恢复：activations=1、真实任务仅投 1 次、running、activated=true。
+- tests/evidence-m1-r1-r2-T13.txt：test-v04-protocol 断言数 499 -> 485（按复审口径）。
+
+二、测试命令与结果
+1) node tests/test-subagent-members.mjs
+   -> test-subagent-members all passed, assertions: 137
+2) node tests/test-v04-protocol.mjs
+   -> v0.4 protocol OK — 489 assertions
+3) node scripts/run-tests.mjs
+   -> dsh-orchestrator test runner: 30 file(s), node v24.18.0
+   -> tests: 30, passed: 30, failed: 0
+
+三、残余风险
+- R-A/B/C（复审列出的其余项）未在本次修复范围，保留为残余风险。
+- 真实 DSH 3081 未重载/未重启，本次仅本地 mock 单测验证；恢复路径依赖 sessionData.readEvents 与 sendMessage 的 DSH 恢复语义，真机需后续任务验证。

@@ -68,7 +68,7 @@ const h = React.createElement
 // v1.2.0 client tests: 负责人详情「关联资源 · 逻辑收编」区块渲染、可打开/仅关联、空态不渲染、CSS token、locale 键、版本号。
 const cSrc = fs.readFileSync(path.join(HERE, '..', 'client.js'), 'utf8')
 const pkg = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'package.json'), 'utf8'))
-eq(pkg.version, '1.2.0', 'package version 1.2.0')
+assert(/^1\.(2|3)\./.test(pkg.version), 'package version >= 1.2.0')
 assert(typeof pkg.description === 'string' && pkg.description.includes('AI 项目指挥台'), 'package description describes the product')
 const loc = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'locale', 'zh-CN.json'), 'utf8'))
 for (const k of ['linkedResources', 'linkedResourcesHint', 'linkedWorkspaces', 'linkedSessions', 'linkedOnly', 'openLinkedSession']) assert(loc.workbench && typeof loc.workbench[k] === 'string' && loc.workbench[k].length > 0, 'locale key workbench.' + k)

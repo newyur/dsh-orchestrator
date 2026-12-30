@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="package.json"><img alt="version" src="https://img.shields.io/badge/version-1.2.0-22d3ee?style=flat-square"></a>
+  <a href="package.json"><img alt="version" src="https://img.shields.io/badge/version-1.3.0-22d3ee?style=flat-square"></a>
   <img alt="DSH" src="https://img.shields.io/badge/DSH-0.3.0--rc.4-8b5cf6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square">
   <img alt="windows verified" src="https://img.shields.io/badge/Windows-verified-f472b6?style=flat-square">
@@ -31,7 +31,9 @@ DSH Orchestrator 在**不替代原生工作区与对话**的前提下，在你�
 | 能力 | 说明 |
 | --- | --- |
 | **负责会话** | 主工作区里的负责会话彼此隔离、各自记忆；旧会话可显式"纳为负责会话"，不需要推倒重来。 |
-| **岗位成员** | 每个专长岗位只保留一条常驻成员会话，跨项目复用；成员在忙时新任务排队等待，不会偷偷分身。 |
+| **动态团队** | 负责会话按项目拆解所需职责（需求分析 / UI 设计 / 程序开发 / 测试审查…），用 `orch_team` 定义、改名、改职责、归档并保留版本历史；**不再以固定角色模板或专长目录作为派活前提**，旧角色与专长只作历史数据保留。 |
+| **成员复用与并行** | `memberMode=reuse/new/parallel`：复用已有成员会话（保留记忆与任务历史）、新建成员，或为同一职责并行创建多个成员（自动编号）；`workspaceMode=current/new/logical` 选择沿用当前工作区、新建工作区或仅逻辑归属。 |
+| **统一档案** | 人设（含历史与回退）、记忆、状态、权限视图、项目/任务关系五类通用档案覆盖所有工作区与会话；工作区共享 + 会话私有覆盖；注入预算（总 300 token）内自动裁剪，超出部分折叠归档。 |
 | **项目与任务** | 负责人拆解目标后派给成员，交付先封存、负责人只读核对后再验收；运行中补充用 `steer`，不打断当前生成。 |
 | **项目作战室** | 项目卡四层信息（目标 / 当前卡在哪 / 在等什么 / 谁在推进），点开抽屉看任务链、交付与验收。 |
 | **等你决定** | 负责人需要你拍板时登记问题，首页置顶提醒，回答后自动继续。 |
@@ -79,11 +81,11 @@ dsh plugin --profile web add "$(pwd)"
 
 1. **设置主工作区并接入负责会话**：在指挥台将主工作区指向你日常使用的工作区；旧的负责会话可右键纳管。
 2. **发起第一个项目**：填写目标与验收标准，选择访问模式。
-3. **让负责人拆解并派单**：负责会话会把任务交给对应专长的常驻成员；成员忙时任务自动排队。
+3. **让负责人拆解并派单**：负责会话按项目动态定义职责并派给成员——可复用已有成员、为并行新建同职责成员、或在需要时新建工作区；成员忙时任务自动排队。
 4. **看板跟进**：首页查看 HUD、负责人卡与「需要你决定」；点开项目卡进入作战室查看任务链。
 5. **验收或归档**：成员提交交付后负责人只读核对再验收；结束的负责人可归档，归档项留在「高级管理 → 已归档负责人」随时恢复。
 
-更多操作细节（角色与专长、等待状态、权限预设、归档与恢复、侧栏显示开关）见 [docs/USAGE.md](docs/USAGE.md)。
+更多操作细节（动态团队与统一档案、等待状态、权限预设、归档与恢复、侧栏显示开关）见 [docs/USAGE.md](docs/USAGE.md)。
 
 ## 权限与安全边界
 
@@ -95,10 +97,10 @@ dsh plugin --profile web add "$(pwd)"
 
 ## 文档
 
-- [docs/USAGE.md](docs/USAGE.md) —— 日常使用、角色/专长/权限、归档与恢复、常见问题
+- [docs/USAGE.md](docs/USAGE.md) —— 日常使用、动态团队与统一档案、权限、归档与恢复、常见问题
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) —— 架构、数据流、原生集成点与状态模型
 - [docs/TESTING.md](docs/TESTING.md) —— 测试矩阵与 `npm test` 运行方式
-- [CHANGELOG.md](CHANGELOG.md) —— 版本演进（v0.1 → v1.2）
+- [CHANGELOG.md](CHANGELOG.md) —— 版本演进（v0.1 → v1.3）
 
 ## License
 

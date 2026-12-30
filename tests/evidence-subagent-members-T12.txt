@@ -1,0 +1,9 @@
+== test-subagent-members.mjs ==
+[dsh-orchestrator] role workspace created developer ws-2 首次派发时建立该长期职责的持久工作区
+test-subagent-members all passed, assertions: 59
+
+== full suite (scripts/run-tests.mjs) ==
+PASS test-v131-session-details.mjs       385ms
+
+tests: 30, passed: 29, failed: 1
+failed: test-v101.mjs

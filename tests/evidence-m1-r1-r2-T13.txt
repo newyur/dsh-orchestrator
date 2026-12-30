@@ -1,0 +1,19 @@
+M1/R1/R2 修复自测证据（time 2026-12-29）
+改动：
+- index.js：L1707 startSubagentActivation — 子会话先用“成员初始化占位”prompt创建；权限配置并回读成功后才用 subagents.sendMessage 投真实任务；权限失败保持 subagentActivated=false，可由 retry 清理后重试。
+- index.js：L1511-1545 reconcileReceipts — 冷子会话通过 sessionData.open 读取原生事件回执；不可读时留待联机重试，不再空转。
+- index.js：L1587 hasPendingDelivery — 仅未投递消息触发热重排；已投未 ack 由 300ms tick 对账。
+- index.js：L4243 unload — 释放前调用 abort/sendAbort。
+- tests/test-subagent-members.mjs：新增权限失败重试不重复执行、占位不执行任务、sendMessage 权限快照等断言（59→92）。
+- tests/test-v04-protocol.mjs：mock followup/steer 的 splice start 改为队列尾部，与原生 agent-loop `inbox.splice(..., Infinity, 0, ...)` 一致（原 mock start=0 与自身 pending 队列顺序不一致，在新增 idle 通知先于结果消息时暴露）。
+
+命令与结果：
+1) node tests/test-subagent-members.mjs
+   -> test-subagent-members all passed, assertions: 92
+2) node tests/test-v04-protocol.mjs
+   -> v0.4 protocol OK — 489 assertions
+3) node scripts/run-tests.mjs
+   -> dsh-orchestrator test runner: 30 file(s), node v24.18.0
+   -> ... 全部 PASS（含 test-v04-protocol.mjs 4484ms）
+   -> tests: 30, passed: 30, failed: 0
+未做：未触发插件重载、未重启 3081、未新建成员。

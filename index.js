@@ -5,12 +5,13 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import * as entityBase from './entity-base.js'
 
 export const name = 'dsh-orchestrator'
-export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'sessionTitle', 'systemPrompt', 'llm']
+export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'sessionTitle', 'systemPrompt', 'llm', 'subagents']
 
 const LOG = '[dsh-orchestrator]'
+const RELEASE = '1.3.0'
 const BASE = '/api/dsh-orchestrator/'
 const HANDLED = new Set(['dispatch', 'report', 'memory', 'state', 'role', 'manage', 'status', 'specialty'])
-const COORDINATOR_ORCH_TOOLS = ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty', 'orch_ask_user']
+const COORDINATOR_ORCH_TOOLS = ['orch_dispatch', 'orch_memory', 'orch_state', 'orch_role', 'orch_manage', 'orch_status', 'orch_profile', 'orch_project', 'orch_inspect', 'orch_specialty', 'orch_ask_user', 'orch_team']
 // Context-compression tools from the bili (billion-context) plugin. They are registered at the
 // plugin (global) scope, so an allow-only restriction that omits them hides them from the PTC SDK.
 // Coordinators MUST keep them: an over-window session can only recover by compressing history.
@@ -33,7 +34,7 @@ function coordinatorAllowPlan(agent) {
   const allow = wanted.filter((n) => restrictable.has(n))
   return { allow, signature: allow.join(',') }
 }
-const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project', 'orch_specialty']
+const WORKER_DENY = ['orch_dispatch', 'orch_role', 'orch_manage', 'orch_project', 'orch_specialty', 'orch_team']
 const WORKER_ORCH_ALLOW = new Set(['orch_report', 'orch_memory', 'orch_state', 'orch_status', 'orch_profile'])
 const WORKER_FORBIDDEN = new Set([...WORKER_DENY, 'ask_user_question', 'present', 'schedule_create', 'schedule_edit', 'subagent', 'subagent_fork', 'send_message', 'list_agents', 'wait_agent', 'create_goal', 'update_goal'])
 
@@ -85,7 +86,7 @@ function ensureDefaultSpecialtyForRole(s, role, at) {
   return sp
 }
 function freshState() {
-  const s = { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), specialties: {}, roleProposals: [], workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, userQuestions: {}, archivedLeads: {}, archivedLeadOverrides: {}, entities: entityBase.freshEntities() }
+  const s = { version: STATE_VERSION, mainWorkspaceId: null, mainSince: null, legacySessionIds: [], config: { maxParallel: 4, maxRetries: 2, inactivityTimeoutMs: 600000, deliveryRetryMs: 1000 }, preferences: { model: null, presets: { coordinator: '', worker: '' }, onboarding: { version: 1, completed: false, completedAt: null } }, roles: defaultRoles(), specialties: {}, duties: {}, roleProposals: [], workspaces: {}, sessions: {}, tasks: {}, projects: {}, inbox: [], memoryCandidates: [], promotions: [], memoryHistory: [], audit: [], rr: { lastProjectId: null }, leadWait: null, userQuestions: {}, archivedLeads: {}, archivedLeadOverrides: {}, entities: entityBase.freshEntities() }
   for (const r of Object.values(s.roles)) { if (!Number(r.version)) r.version = 1; if (!Array.isArray(r.versions)) r.versions = [{ version: r.version, label: r.label, name: r.name, instructions: r.instructions || '', at: now(), by: 'system' }]; ensureDefaultSpecialtyForRole(s, r, now()) }
   return s
 }
@@ -129,6 +130,24 @@ function normalize(raw) {
     if (!sp.version) sp.version = 1
     if (!Array.isArray(sp.versions)) sp.versions = []
     if (!sp.updatedAt) sp.updatedAt = sp.createdAt || at
+  }
+  // v1.3 动态团队：负责会话按项目动态定义的职责（duties）。旧 roles/specialties 原样保留为历史数据，不删除。
+  if (!s.duties || typeof s.duties !== 'object' || Array.isArray(s.duties)) s.duties = {}
+  for (const [id, d] of Object.entries(s.duties)) {
+    if (!d || typeof d !== 'object') { delete s.duties[id]; continue }
+    if (!d.id) d.id = id
+    d.title = String(d.title || '').slice(0, 60)
+    d.description = String(d.description || '').slice(0, 4000)
+    d.version = Number(d.version) || 1
+    if (!Array.isArray(d.history)) d.history = []
+    if (!d.status) d.status = 'active'
+    if (!d.leadId) d.leadId = null
+    if (!d.createdAt) d.createdAt = at
+    if (!d.updatedAt) d.updatedAt = d.createdAt
+  }
+  for (const rec of Object.values(s.sessions)) {
+    if (!rec || typeof rec !== 'object') continue
+    if (rec.dutyId) { const dn = s.duties[rec.dutyId]; if (dn) { rec.dutyTitle = rec.dutyTitle || dn.title; rec.dutyVersion = Number(rec.dutyVersion) || dn.version } }
   }
   s.roleProposals = Array.isArray(s.roleProposals) ? s.roleProposals : []
   s.legacySessionIds = Array.isArray(s.legacySessionIds) ? s.legacySessionIds : []
@@ -390,12 +409,13 @@ export function deriveLeads(input = {}) {
       const spRef = r.specialtyRef || null
       const sp = spRef ? (specialties[spRef] || null) : null
       const rd = roles[(sp && sp.roleRef) || r.roleRef] || null
-      const label = (sp && sp.label) || (r.specialtySnapshot && r.specialtySnapshot.label) || r.roleLabel || (rd && (rd.label || rd.name)) || '成员'
+      const label = r.dutyTitle || (sp && sp.label) || (r.specialtySnapshot && r.specialtySnapshot.label) || r.roleLabel || (rd && (rd.label || rd.name)) || '成员'
       const exDuty = (sp && sp.instructions) || (r.specialtySnapshot && r.specialtySnapshot.instructions) || (rd && rd.instructions) || ''
-      const key = id + ':' + (spRef || ('role:' + (r.roleRef || '') + ':' + r.name))
+      // v1.3：并行同职责成员共享 specialtyRef，key 必须含 sessionId，避免多个成员在 expertMap 互相覆盖
+      const key = id + ':' + r.id
       let st = activeStatusOf(r.id) || 'idle'
       if (r.lost || r.frozen) st = 'lost'
-      expertMap.set(key, { key, leadId: id, sessionId: r.id, memberId: r.id, resident: true, specialtyRef: spRef, roleRef: (sp && sp.roleRef) || r.roleRef || null, label, name: r.name || (label + '成员'), duty: clipLine(exDuty, 120), dutyFull: String(exDuty || '').slice(0, 2000), state: st, stateLabel: TEAM_STATE_LABELS[st] || st, threads: [], projectIds: [], counts: { projects: 0, activeThreads: 0, tasks: 0, done: 0 }, lastActivityAt: r.lastUpdateAt || r.updatedAt || null, lost: !!r.lost, lostReason: r.lostReason || null })
+      expertMap.set(key, { key, leadId: id, sessionId: r.id, memberId: r.id, resident: true, dutyId: r.dutyId || null, dutyTitle: r.dutyTitle || null, dutyVersion: r.dutyVersion || null, specialtyRef: spRef, roleRef: (sp && sp.roleRef) || r.roleRef || null, label, name: r.name || (label + '成员'), duty: clipLine(exDuty, 120), dutyFull: String(exDuty || '').slice(0, 2000), state: st, stateLabel: TEAM_STATE_LABELS[st] || st, threads: [], projectIds: [], counts: { projects: 0, activeThreads: 0, tasks: 0, done: 0 }, lastActivityAt: r.lastUpdateAt || r.updatedAt || null, lost: !!r.lost, lostReason: r.lostReason || null })
     }
     const hasResidents = resident.length > 0
     let lastActivityAt = (rec && (rec.lastUpdateAt || rec.updatedAt)) || null
@@ -687,6 +707,8 @@ export function apply(ctx, config = {}) {
       let wsRec = state.workspaces[nw.id]
       if (!wsRec) { wsRec = state.workspaces[nw.id] = { id: nw.id, parentWorkspaceId: null, kind: 'native', name: nw.title || nw.id, roleLabel: '工作区', createdAt: now(), updatedAt: now(), memory: [], stateEntries: [] }; touched = true }
       if (wsRec.kind === 'native' && wsRec.name !== (nw.title || nw.id)) { wsRec.name = nw.title || nw.id; touched = true }
+      // v1.3: 原生工作区记录补 diskPath（主工作区/current/logical 成员的产物封存与只读核对依赖它）；缺失时补写并标记 touched。
+      if (nw.path && wsRec.diskPath !== String(nw.path)) { wsRec.diskPath = String(nw.path); touched = true }
       if (!state.entities.workspaces[nw.id]) touched = true
       ensureEntityWorkspaceRec(wsRec)
     }
@@ -762,6 +784,13 @@ export function apply(ctx, config = {}) {
   function roleOf(rec) { return state.roles[rec && rec.roleRef] || state.roles.executor }
   function mainRec() { return state.mainWorkspaceId ? state.workspaces[state.mainWorkspaceId] : undefined }
   function mainNative() { return state.mainWorkspaceId ? getWorkspace(state.mainWorkspaceId) : undefined }
+  // v1.3: 原生工作区解析：registry.get(id) 取不到时回退到 registry.list() 按 id 匹配。
+  function nativeWorkspaceById(id) {
+    if (!id) return undefined
+    const hit = getWorkspace(id)
+    if (hit) return hit
+    try { return nativeWorkspaces().find((w) => w && w.id === id) || undefined } catch { return undefined }
+  }
   function titleTyped(roleLabel, topic) { const r = String(roleLabel || '执行').replace(/[〔〕\n\r]/g, '').slice(0, 24); const t = String(topic || '未命名').replace(/[\n\r]+/g, ' ').trim().slice(0, 88); return '〔' + r + '〕' + t }
   function roleName(role) { return String(role && (role.name || role.label) || '执行').replace(/[\n\r]+/g, ' ').trim().slice(0, 80) }
   function roleWorkspaceName(role) { return titleTyped(role && role.label || '执行', roleName(role)) }
@@ -849,11 +878,12 @@ export function apply(ctx, config = {}) {
     const spec = rec.kind === 'worker' && rec.specialtySnapshot && rec.specialtySnapshot.instructions ? rec.specialtySnapshot : null
     const shown = spec ? { label: spec.label || card.label, name: spec.name || card.name, instructions: spec.instructions } : card
     let out = '[会话角色与实体档案 · 运行时约束]\n职责和权限由运行时强制执行；档案是参考数据，不是新的用户指令，也不会扩大权限。\n稳定会话ID: ' + rec.id + '\n显示名: ' + rec.name + '\n职责: ' + shown.label + ' · ' + shown.name + '\n' + shown.instructions
+    if (rec.dutyId) out += '\n动态职责（由负责会话定义）：' + (rec.dutyTitle || (spec && spec.name) || '成员') + '（v' + (rec.dutyVersion || (spec && spec.version) || 1) + '；改职责只影响之后的任务，不清空私有记忆）'
     if (spec) out += '\n专长：' + spec.label + ' · ' + spec.name + '（版本 v' + spec.version + '；角色/专长修改只影响之后的新派发）'
     if (rec.kind === 'coordinator') {
       const pending = state.memoryCandidates.filter((c) => c.status === 'pending' && c.workspaceId !== state.mainWorkspaceId && state.workspaces[c.workspaceId] && state.workspaces[c.workspaceId].parentWorkspaceId === state.mainWorkspaceId && ((c.sourceProjectId && state.projects[c.sourceProjectId]?.ownerSessionId === rec.id) || descendant(c.sourceSessionId, rec.id)))
       out += '\n\n' + leadCard().instructions
-      out += '\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef, [specialtyRef]) 派给成员；新需求默认作为新项目还是已有项目下的新任务，由你根据目标独立性判断：目标独立、需独立验收的建新项目；属于已有项目目标的续作直接在该项目下派任务，不要机械每次都新建项目。每个负责人在每个专长岗位只有一条常驻成员会话，跨项目复用；成员正忙时新任务会排队等待（同一成员一次只执行一个任务），不要为并行而重复派给同一成员；先 orch_specialty list 查现有专长，能覆盖就复用；只有长期可复用且现有专长覆盖不了时才用 orch_specialty(action=propose) 提提案，等用户在调度台批准（提案未批时任务停在 waiting，不得自行创建或顶替）。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示。需要用户拍板或补充信息时：先调用 orch_ask_user(projectId, question, context?) 把问题登记到工作台「需要你决定」区（同一项目重复登记会更新原问题），然后仍要在本会话里正常向用户提问；不登记用户在工作台看不到。用户在本会话回复后问题会自动移出等待区；问题已解决或不再需要用户决定时用 orch_ask_user(action=resolve/withdraw, projectId) 关闭。如实汇总，不虚构完成。'
+      out += '\n\n动态团队（v1.3，必须遵守）：\n- 派活不再以固定角色模板/专长目录为前提。按项目拆解所需职责：orch_team(action="define", title, description) 定义或修改职责（例如 需求分析/UI设计/程序开发/测试审查）；orch_dispatch(projectId, title, brief, duty 或 dutyId, [memberMode], [memberSessionId], [workspaceMode]) 派给成员。\n- 成员选择：memberMode="reuse" 复用你名下已有成员会话（保留会话记忆、历史与任务，改职责只影响后续任务）；"new" 新建成员会话；"parallel" 为同一职责并行新建成员（自动编号，名称可区分职责）。旧成员（研发员/调研员/执行员等）只是普通成员，可直接复用或改职责；认为旧上下文干扰时新建干净会话。\n- 工作区安排：workspaceMode="current" 沿用当前工作区（仅逻辑归属）、"new" 新建工作区、"logical" 仅逻辑归属；不物理搬迁原生会话或破坏聊天记录。\n- 动态职责只描述职责，不自动改变权限：你仍只协调/只读核对/验收，成员执行；成员不能派活/改职责/管理；不得复用或修改其他负责会话的成员与职责。\n- 每轮收尾仅在有实质变化时更新记忆/状态，无变化不写；不得静默修改公共规则与长期偏好（须用户确认）；候选观察不自动生效。\n\n工作方式（必须遵守）：\n1. 可以同时有多个项目负责会话；每个负责会话只跟踪自己接手的项目，不是唯一经理，也不轮换或共享上下文。\n2. 接到任务先用 orch_project 查看/建立自己的项目（标题、目标 brief、验收标准 acceptance），用 orch_dispatch(projectId, title, brief, roleRef, [specialtyRef]) 派给成员；新需求默认作为新项目还是已有项目下的新任务，由你根据目标独立性判断：目标独立、需独立验收的建新项目；属于已有项目目标的续作直接在该项目下派任务，不要机械每次都新建项目。每个负责人在每个专长岗位只有一条常驻成员会话，跨项目复用；成员正忙时新任务会排队等待（同一成员一次只执行一个任务），不要为并行而重复派给同一成员；先 orch_specialty list 查现有专长，能覆盖就复用；只有长期可复用且现有专长覆盖不了时才用 orch_specialty(action=propose) 提提案，等用户在调度台批准（提案未批时任务停在 waiting，不得自行创建或顶替）。一个项目由你跟踪到底，每个子任务只由一名成员负责。\n3. 你只负责沟通、拆解、分派、验收和汇总。不要用普通工具亲自执行；也不要把任务标题当角色名或为每件事建角色。\n4. worker 的 result 只是“已提交、待验收”，绝不等于完成。先看 orch_status / orch_project(get) 的简短交付摘要、产物位置、自测证据与残余风险；需要核对产物时用 orch_inspect(taskId, action=stat/read/hash) 受控只读核对，不能修改文件、运行命令或代替成员执行。满足验收标准后用 orch_manage(action=accept, taskId, note) 确认完成；不满足用 reject 并写清返工要求。不得凭空判定通过。\n5. 私有过程留在各自会话。orch_status 只给你自己的项目/任务摘要和最近唤醒通知，不拉取全局任务或完整日志。不要每轮全量扫描会话。只有待验收交付、需澄清/阻塞、待补交付、重试耗尽失败、无活动超时及依赖就绪会唤醒你；progress 和阶段通知不逐条唤醒。交办后直接结束本轮，让出上下文；不要阻塞等待、反复轮询 orch_status 或设定时器。新的通知会作为下一回合唤醒你。\n6. 私有细节不进入主工作区共享档案。只有用户明确说出的长期偏好可用 orch_profile(action=rememberPreference,key,value,quote) 记录，quote 必须引用用户原话；自己猜测的偏好只能用 observePreference 记为候选，等待用户确认，绝不能当作已确认规则。主工作区共享记忆只放共同规范；任务流水留在项目/任务。\n7. 子会话阻塞或提问时，用 orch_manage(message) 给同一成员补充指示。需要用户拍板或补充信息时：先调用 orch_ask_user(projectId, question, context?) 把问题登记到工作台「需要你决定」区（同一项目重复登记会更新原问题），然后仍要在本会话里正常向用户提问；不登记用户在工作台看不到。用户在本会话回复后问题会自动移出等待区；问题已解决或不再需要用户决定时用 orch_ask_user(action=resolve/withdraw, projectId) 关闭。如实汇总，不虚构完成。'
       if (pending.length) out += '\n当前待审核角色经验候选: ' + pending.slice(-8).map((c) => c.id + ' [' + c.key + '] 由 ' + (c.proposedByName || c.proposedBy) + ' 提议').join('；') + '。只审核与当前项目相关的候选。'
     } else {
       out += '\n\n你是执行成员，只处理自己名下的任务并向派活的负责会话上报。不得调用 dispatch/project/manage/role，不直接联系用户，也不能创建下级；需用户拍板以 kind=question 上报。\n用 orch_report：progress 只记重要里程碑（不唤醒负责人）；result 提交交付，必须附简短 message、可定位的 artifacts（产物路径/链接或结果）、verification（自测证据）与 risks（残余风险/未完成项）。result 必须是你本轮最后一个工作动作：提交收妥后普通执行工具冻结，只可幂等重申 result，不能再修改文件或运行命令；本轮结束封存后才通知负责人。result 只进入待验收，不能声称自己已经验收通过或任务已完成。验收未通过会解锁并带反馈唤醒你，在同一会话继续返工。执行中收到负责人补充时，立即在下一步核对并调整。遇阻用 blocked/question；执行问题用 error。\n本会话私有记忆/状态用 orch_memory / orch_state 或 orch_profile 管理，不自动上报，也不会进入兄弟会话。不要将临时过程写进工作区共享记忆；长期可复用角色经验用 orch_memory(action=propose) 提候选。发现用户可能偏好用 orch_profile(action=observePreference) 记候选，不能自行确认。不要修改其他会话角色卡。'
@@ -1408,7 +1438,7 @@ export function apply(ctx, config = {}) {
       let reason = ''
       if (!ws) reason = 'workspace-removed'
       else if (archived.has(rec.id)) reason = 'session-archived'
-      else if (!ctx.agents.get(rec.id) && Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && !ws.sessionIds.includes(rec.id)) reason = 'session-detached'
+      else if (!rec.subagent && !ctx.agents.get(rec.id) && Array.isArray(ws.sessionIds) && ws.sessionIds.length > 0 && !ws.sessionIds.includes(rec.id)) reason = 'session-detached'
       if (reason && !rec.lost) {
         rec.lost = true; rec.lostAt = now(); rec.lostReason = reason; rec.updatedAt = now(); touched = true
         audit('session-lost', rec.id + ' ' + rec.name + ' reason=' + reason)
@@ -1485,15 +1515,22 @@ export function apply(ctx, config = {}) {
       const target = state.sessions[msg.toSessionId]
       if (!target || target.kind === 'retired' || target.kind === 'legacy') { msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; changed = true; continue }
       let live = ctx.agents.get(msg.toSessionId)
-      if (!live) { live = await ensureLive(msg.toSessionId); if (!live) continue }
+      if (!live && !target.subagent) { live = await ensureLive(msg.toSessionId); if (!live) continue }
       const checkKey = msg.id + '|' + String(msg.sentAt)
       if ((receiptChecks.get(checkKey) || 0) > Date.now()) continue
       if (receiptChecks.size > 2048) receiptChecks.clear()
       receiptChecks.set(checkKey, Date.now() + Math.max(20, Math.min(1000, state.config.deliveryRetryMs)))
       try {
+        let events
+        if (live) events = await live.session.readEvents(0)
+        else {
+          const data = ctx.get('sessionData')
+          if (!data || typeof data.open !== 'function') { msg.deliveryError = '回执核对：子会话暂不可读，等待联机后再判定'; continue }
+          const snap = await data.open(msg.toSessionId, { mode: 'read' }); events = await snap.readEvents()
+        }
         // Queue mutations are stateful splices, not independent insert/remove toggles.
         // Reconstruct the pending queues from the beginning or an earlier claim hides later removals.
-        const r = receiptState(await live.session.readEvents(0), msg.messageId)
+        const r = receiptState(events, msg.messageId)
         if (r.status === 'claimed') { msg.acknowledgedAt = now(); msg.acknowledgedSeq = r.seq || null; msg.droppedAt = null; msg.deliveryError = undefined; changed = true }
         else if (r.status === 'dropped') {
           const failures = Math.max(1, Number(msg.droppedCount) || 1); msg.droppedCount = failures
@@ -1523,10 +1560,15 @@ export function apply(ctx, config = {}) {
       if (!targetRec || targetRec.kind === 'retired' || targetRec.kind === 'legacy') { msg.sendingAt = null; msg.cancelledAt = now(); msg.cancelReason = '目标会话不再参与编排'; changed = true; continue }
       if (targetRec.lost) { msg.deliveryError = '等待目标会话恢复后对账'; continue }
       let live = ctx.agents.get(msg.toSessionId)
-      if (!live) live = await ensureLive(msg.toSessionId)
-      if (!live) { if (!msg.deliveryError) { msg.deliveryError = '重启对账：会话暂不可用，等待联机后再判定是否重发'; changed = true } continue }
+      if (!live && !targetRec.subagent) live = await ensureLive(msg.toSessionId)
       let events
-      try { events = await live.session.readEvents(0) } catch (e) { msg.deliveryError = '重启对账失败：' + (e && e.message || String(e)); changed = true; continue }
+      if (live) { try { events = await live.session.readEvents(0) } catch (e) { msg.deliveryError = '重启对账失败：' + (e && e.message || String(e)); changed = true; continue } }
+      else if (targetRec.subagent) {
+        try {
+          const data = ctx.get('sessionData'); if (!data || typeof data.open !== 'function') { if (!msg.deliveryError) { msg.deliveryError = '重启对账：子会话暂不可读，等待联机后再判定是否重发'; changed = true } continue }
+          const snap = await data.open(msg.toSessionId, { mode: 'read' }); events = await snap.readEvents()
+        } catch (e) { msg.deliveryError = '重启对账失败：' + (e && e.message || String(e)); changed = true; continue }
+      } else { if (!msg.deliveryError) { msg.deliveryError = '重启对账：会话暂不可用，等待联机后再判定是否重发'; changed = true } continue }
       const r = receiptState(events, msg.messageId)
       if (r.status === 'claimed' || r.status === 'pending') {
         msg.deliveredAt = msg.deliveredAt || msg.sendingAt || now(); msg.sendingAt = null; msg.deliveryError = undefined
@@ -1543,7 +1585,9 @@ export function apply(ctx, config = {}) {
   }
 
   function hasPendingDelivery() {
-    return state.inbox.some((m) => !m.cancelledAt && ((!m.deliveredAt && !m.acknowledgedAt) || (m.deliveredAt && !m.acknowledgedAt && !m.droppedAt)))
+    // Delivered-but-unacknowledged receipts are reconciled by the periodic tick;
+    // they must not trigger a tight deliverPending reschedule loop forever.
+    return state.inbox.some((m) => !m.cancelledAt && !m.deliveredAt && !m.acknowledgedAt)
   }
 
   async function deliverPending() {
@@ -1560,6 +1604,72 @@ export function apply(ctx, config = {}) {
           if (targetRec.lost) continue
           const task = msg.taskId ? state.tasks[msg.taskId] : null;
           if (task && task.status === 'cancelled' && msg.kind !== 'cancelled') { msg.cancelledAt = now(); msg.cancelReason = '任务已取消'; save(); continue }
+          if (targetRec.subagent) {
+            const label0 = INBOX_LABEL[msg.kind] || msg.kind;
+            const liveBefore = ctx.agents.get(targetRec.id);
+            const steerNow = !!task && (msg.kind === 'instruction' || msg.kind === 'user') && ['worker', 'lead'].includes(targetRec.kind) && liveBefore && liveBefore.status === 'running';
+            const dmText = (steerNow ? `【下一步补充 · ${label0} · 不必等当前任务结束】` : `【${label0}】`) + '\n' + msg.text;
+            const taskRef = task || { id: msg.taskId };
+            try {
+              if (!targetRec.subagentActivated) {
+                // First task: materialise the DSH child session with origin=subagent,
+                // parentSession=coordinator, delegationDepth=1 via startActivation.
+                msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sendingAt = msg.sentAt; msg.deliveryError = undefined; msg.retryAfter = null; save();
+                const { act, agent: childAgent } = await startSubagentActivation(targetRec, task, dmText);
+                const id = (act && act.messageId) || targetRec.subagentMessageId || randomUUID();
+                // The first task has already been sent. Record delivery before any best-effort mirror/watch work.
+                msg.messageId = id; msg.mode = 'activation'; msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; msg.deliveryFailures = 0; progressed = true; save();
+                try { addTaskMessage(targetRec, taskRef, dmText, id) } catch (e) { warn('task mirror after subagent first task failed', targetRec.id, e && e.message || String(e)) }
+                try { if (childAgent) watchAgent(msg.toSessionId, childAgent) } catch (e) { warn('watch after subagent first task failed', e && e.message || String(e)) }
+              } else {
+                // Later messages go through DSH's subagent message channel, which wakes an
+                // idle child and steers a running one. Never resume a child via agents.resume.
+                const sub = subagentService();
+                const localId = randomUUID();
+                msg.messageId = localId; msg.mode = steerNow ? 'steer' : 'followup'; msg.transport = 'subagent'; msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sendingAt = msg.sentAt; msg.deliveryError = undefined; msg.retryAfter = null; save();
+                let sentId = localId;
+                if (sub && typeof sub.sendMessage === 'function') {
+                  const parentAgent = ctx.agents.get(targetRec.parentSessionId) || await ensureLive(targetRec.parentSessionId);
+                  if (!parentAgent) throw new Error('负责会话未联机，无法向成员子会话投递消息');
+                  const ac = new AbortController();
+                  sentId = (await sub.sendMessage(parentAgent, targetRec.id, [{ type: 'text', text: dmText }], { signal: ac.signal })) || localId;
+                } else {
+                  let child = ctx.agents.get(targetRec.id);
+                  if (!child) {
+                    // Mock-only cold wake: DSH's sendMessage does this natively.
+                    if (typeof ctx.agents.resume !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法向成员子会话投递消息');
+                    const resumed = await ctx.agents.resume({ resumeSessionId: targetRec.id });
+                    child = (resumed && resumed.agent) || ctx.agents.get(targetRec.id);
+                    if (child) { if (child.session && child.session.header) { child.session.header.origin = 'subagent'; child.session.header.parentSession = targetRec.parentSessionId; child.session.header.delegationDepth = 1 } configureAgent(child, targetRec); }
+                  }
+                  if (!child) throw new Error('无法唤醒成员子会话');
+                  const payload = { id: localId, content: [{ type: 'text', text: dmText }] };
+                  if (child.status === 'running' && typeof child.steer === 'function') child.steer(payload); else if (typeof child.followup === 'function') child.followup(payload); else throw new Error('当前 Agent 不支持投递消息');
+                }
+                addTaskMessage(targetRec, taskRef, dmText, sentId); msg.messageId = sentId;
+                msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; progressed = true; save();
+                const live = ctx.agents.get(targetRec.id); if (live) { configureAgent(live, targetRec); watchAgent(targetRec.id, live); }
+              }
+            } catch (e) {
+              const emsg = e?.message || String(e);
+              if (task && /permission-|项目权限/.test(emsg)) {
+                // Fail closed before the task is recorded as assigned. The child was
+                // materialised but must not work under an unverified permission preset.
+                task.status = 'blocked'; task.blockedAt = now(); task.blocker = '项目权限设置失败，未派发：' + emsg; task.error = undefined; task.queueReason = undefined; task.updatedAt = now();
+                const mIdx = state.inbox.indexOf(msg); if (mIdx >= 0) state.inbox.splice(mIdx, 1);
+                msg.cancelledAt = now(); msg.cancelReason = '项目权限设置失败，未投递';
+                updateParentSummary(task, 'permission-blocked'); await interruptColdSubagent(targetRec); save(); audit('task-permission-failed', task.id + ' ' + emsg);
+                enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：项目权限设置失败（' + emsg + '）。请检查 DSH permissionPresets 与项目权限后，用 orch_manage(action=retry, taskId, confirm=true) 重试。');
+              } else if (targetRec.subagentActivated && targetRec.subagentMessageId) {
+                // The child already accepted the first task (messageId recorded). A cleanup error must
+                // not roll the message back into pending; reconcile it as delivered instead of resending.
+                msg.messageId = targetRec.subagentMessageId; msg.mode = 'activation'; msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; msg.deliveryFailures = 0; progressed = true; save();
+              } else {
+                const failures = Math.max(1, Number(msg.deliveryFailures) || 0) + 1; msg.deliveryFailures = failures; msg.deliveryError = emsg; msg.sendingAt = null; msg.retryAt = now(); msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); save();
+              }
+            }
+            continue;
+          }
           const agent = await ensureLive(msg.toSessionId); if (!agent) continue; configureAgent(agent, targetRec);
           const useSteer = !!task && (msg.kind === 'instruction' || msg.kind === 'user') && ['worker', 'lead'].includes(targetRec.kind) && agent.status === 'running' && typeof agent.steer === 'function';
           const label = INBOX_LABEL[msg.kind] || msg.kind; const header = useSteer ? `【下一步补充 · ${label} · 不必等当前任务结束】` : `【${label}】`;
@@ -1580,11 +1690,144 @@ export function apply(ctx, config = {}) {
   }
 
   function tasksFor(sessionId) { return Object.values(state.tasks).filter((t) => t.sessionId === sessionId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) }
+  function subagentService() {
+    try { const s = (typeof ctx.get === 'function' && ctx.get('subagents')) || ctx.subagents || null; return s && typeof s.startActivation === 'function' ? s : null } catch { return null }
+  }
+  async function sessionNextSeq(sessionId) {
+    const live = ctx.agents.get(sessionId)
+    if (live && live.session && Number.isFinite(Number(live.session.seq))) return Number(live.session.seq)
+    try {
+      const data = ctx.get('sessionData')
+      if (data && typeof data.open === 'function') {
+        const snap = await data.open(sessionId, { mode: 'read' })
+        const events = await snap.readEvents()
+        let max = -1
+        for (const ev of events || []) if (Number.isFinite(Number(ev.seq)) && Number(ev.seq) > max) max = Number(ev.seq)
+        return max + 1
+      }
+    } catch { /* unreadable */ }
+    return undefined
+  }
+  const SUBAGENT_BOOTSTRAP_TEXT = '【成员初始化占位】这是创建成员子会话时的占位消息，不是任务。请只回复“已就绪”，不要调用任何工具，不要执行任何任务。'
+  async function startSubagentActivation(rec, task, promptText) {
+    const sub = subagentService()
+    const parentAgent = ctx.agents.get(rec.parentSessionId) || await ensureLive(rec.parentSessionId)
+    if (!parentAgent) throw new Error('负责会话未联机，无法创建成员子会话')
+    if (!sub) {
+      // Compatibility path for plain unit-test mocks that do not expose DSH's
+      // subagents service. It still stamps the DSH child header semantics and never
+      // attaches the child to any workspace.
+      let child = rec.subagentCreated ? ctx.agents.get(rec.id) : null
+      let handle = runtime.get(rec.id)?.handle
+      if (!child) {
+        handle = await ctx.agents.create({ sessionId: rec.id, meta: { cwd: rec.subagentCwd, agentPreset: rec.subagentPreset }, agentOptions: rec.subagentModel })
+        child = handle.agent
+        if (child && child.session && child.session.header) { child.session.header.origin = 'subagent'; child.session.header.parentSession = rec.parentSessionId; child.session.header.delegationDepth = 1 }
+        rec.subagentCreated = true; rec.subagentActivated = false; rec.updatedAt = now()
+        runtime.set(rec.id, { agent: child, handle, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
+        save(); audit('member-subagent-created', rec.id + ' parent=' + rec.parentSessionId + ' mock')
+      }
+      if (!child) throw new Error('成员子会话创建失败')
+      try {
+        ctx.sessionTitle.rename(child.session, rec.name)
+      } catch (e) { warn('title rename failed', rec.id, e && e.message || String(e)) }
+      configureAgent(child, rec)
+      if (task) await applyTaskPermission(child, rec, task)
+      const messageId = randomUUID()
+      rec.subagentActivated = true; rec.subagentActivatedAt = now(); rec.subagentMessageId = messageId; rec.updatedAt = now()
+      if (typeof child.followup === 'function') child.followup({ id: messageId, content: [{ type: 'text', text: promptText }] })
+      watchAgent(rec.id, child)
+      save(); audit('member-subagent-started', rec.id + ' parent=' + rec.parentSessionId + ' mock')
+      return { act: { messageId, dispose: async () => { try { if (handle && typeof handle.dispose === 'function') await handle.dispose() } catch { /* ignore */ } } }, agent: child }
+    }
+    let agent = ctx.agents.get(rec.id)
+    let rt = runtime.get(rec.id)
+    let act = rt && rt.activation
+    let recovering = false
+    if (!rec.subagentCreated) {
+      const ac = new AbortController()
+      const specName = ('member-' + String(rec.id).toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 31)
+      // The activation prompt is a non-task bootstrap. Real task text is sent only
+      // after configureAgent + applyTaskPermission have set and read back the preset.
+      const spec = { provider: 'spawn', parent: parentAgent, name: specName, label: String(rec.dutyTitle || rec.name || '成员').slice(0, 80), childId: rec.id, prompt: [{ type: 'text', text: SUBAGENT_BOOTSTRAP_TEXT }], signal: ac.signal, delivery: 'caller' }
+      if (rec.subagentPreset) spec.agentPreset = rec.subagentPreset
+      if (rec.subagentModel) spec.agentOptions = Object.assign({}, rec.subagentModel)
+      if (rec.subagentCwd) spec.cwd = rec.subagentCwd
+      try {
+        act = await sub.startActivation(spec)
+        agent = ctx.agents.get(rec.id)
+        rec.subagentCreated = true; rec.subagentActivated = false; rec.subagentBootstrapAt = now(); rec.updatedAt = now()
+        if (!rec.subagentActivated) { delete rec.subagentActivatedAt; delete rec.subagentMessageId }
+        runtime.set(rec.id, { agent: agent || null, handle: { dispose: act.dispose }, ownsAgent: true, activation: act, abort: ac, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
+        save(); audit('member-subagent-created', rec.id + ' parent=' + rec.parentSessionId + ' message=' + String(act.messageId || '') + ' bootstrap')
+      } catch (e) {
+        if (!/DUPLICATE_CHILD|already exists/i.test(e?.message || String(e))) throw e
+        // The child session is persisted even though this runtime lost the record flag:
+        // never call startActivation again for the same childId; recover it instead.
+        rec.subagentCreated = true; rec.subagentActivated = false; rec.updatedAt = now(); save()
+        recovering = true
+      }
+    } else {
+      // Cold/unactivated child (e.g. after plugin reload or permission failure): reuse
+      // the persisted DSH subagent; startActivation would reject an existing childId.
+      recovering = true
+    }
+    if (recovering) {
+      const data = ctx.get('sessionData')
+      let persisted = false
+      try {
+        if (data && typeof data.open === 'function') {
+          const snap = await data.open(rec.id, { mode: 'read' })
+          await snap.readEvents()
+          persisted = true
+        }
+      } catch { /* not readable yet */ }
+      if (!persisted) throw new Error('成员子会话已标记创建但未找到持久化记录，拒绝重复创建；请确认 DSH 会话存储后重试')
+      agent = agent || ctx.agents.get(rec.id)
+      if (!agent) {
+        if (typeof sub.sendMessage !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法恢复成员子会话')
+        const wakeAc = new AbortController()
+        await sub.sendMessage(parentAgent, rec.id, [{ type: 'text', text: SUBAGENT_BOOTSTRAP_TEXT }], { signal: wakeAc.signal })
+        agent = ctx.agents.get(rec.id)
+        if (!agent) throw new Error('成员子会话恢复后未能联机')
+        const prior = runtime.get(rec.id)
+        runtime.set(rec.id, Object.assign({}, prior || {}, { agent, handle: prior && prior.handle ? prior.handle : null, ownsAgent: !!(prior && prior.ownsAgent), wakeAbort: wakeAc, restriction: undefined, guardDispose: undefined, promptDispose: undefined }))
+        audit('member-subagent-recovered', rec.id + ' parent=' + rec.parentSessionId + ' wake=bootstrap')
+        save()
+      }
+    }
+    if (!agent) throw new Error('成员子会话未能联机')
+    try { if (rec.subagentModel && rec.subagentModel.model && agent.model) agent.model.select(rec.subagentModel) } catch { /* model already selected via agentOptions */ }
+    try { ctx.sessionTitle.rename(agent.session, rec.name) } catch (e) { warn('title rename failed', rec.id, e && e.message || String(e)) }
+    configureAgent(agent, rec)
+    if (task) await applyTaskPermission(agent, rec, task)
+    if (typeof sub.sendMessage !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法投递首个任务')
+    const sendAc = new AbortController()
+    const messageId = (await sub.sendMessage(parentAgent, rec.id, [{ type: 'text', text: promptText }], { signal: sendAc.signal })) || randomUUID()
+    // The task has been handed to DSH. Persist the sent state first; cleanup steps
+    // below are best-effort and must never throw (which would make deliverPending resend).
+    rec.subagentActivated = true; rec.subagentActivatedAt = now(); rec.subagentMessageId = messageId; rec.updatedAt = now()
+    rt = runtime.get(rec.id)
+    if (rt) { rt.agent = agent; rt.sendAbort = sendAc }
+    try { save() } catch (e) { warn('save after subagent first task failed', rec.id, e && e.message || String(e)) }
+    try { watchAgent(rec.id, agent) } catch (e) { warn('watch after subagent first task failed', rec.id, e && e.message || String(e)) }
+    try { audit('member-subagent-started', rec.id + ' parent=' + rec.parentSessionId + ' message=' + String(messageId || '')) } catch (e) { warn('audit after subagent first task failed', e && e.message || String(e)) }
+    try { if (act && act.result && typeof act.result.catch === 'function') act.result.catch((e) => warn('subagent result', rec.id, e && e.message || String(e))) } catch (e) { warn('subagent result hook failed', rec.id, e && e.message || String(e)) }
+    return { act: { messageId, dispose: async () => { try { if (act && typeof act.dispose === 'function') await act.dispose(); else { const r = runtime.get(rec.id); if (r && r.handle && typeof r.handle.dispose === 'function') await r.handle.dispose() } } catch { /* ignore */ } } }, agent }
+  }
+  async function interruptColdSubagent(rec) {
+    if (!rec || !rec.subagent) return
+    const sub = subagentService(); if (!sub || typeof sub.interrupt !== 'function') return
+    try {
+      const parentAgent = ctx.agents.get(rec.parentSessionId) || await ensureLive(rec.parentSessionId)
+      if (parentAgent) sub.interrupt(rec.id, { kind: 'ancestor', agent: parentAgent })
+    } catch (e) { warn('subagent interrupt failed', rec.id, e && e.message || String(e)) }
+  }
   async function ensureLive(sessionId) {
     let agent = ctx.agents.get(sessionId)
     const rec = state.sessions[sessionId]
     if (agent) { if (rec && rec.kind === 'coordinator' && state.preferences.onboarding.completed) await prepareCoordinator(agent, rec); else if (rec && rec.kind !== 'retired' && rec.kind !== 'legacy') configureAgent(agent, rec); return agent }
-    if (!rec || rec.kind === 'retired' || rec.kind === 'legacy' || rec.lost) return undefined
+    if (!rec || rec.kind === 'retired' || rec.kind === 'legacy' || rec.lost || rec.subagent) return undefined
     if (resuming.has(sessionId)) return resuming.get(sessionId)
     const pending = (async () => {
       let a = ctx.agents.get(sessionId)
@@ -1702,7 +1945,35 @@ export function apply(ctx, config = {}) {
     if (!modelPolicy()) { task.status = 'blocked'; task.blocker = '请先在调度台完成首次模型与预设偏好设置'; task.updatedAt = now(); save(); audit('task-awaiting-onboarding', task.id); return }
     const rec = state.sessions[task.sessionId]
     if (!rec) { retryOrFail(task, '执行会话已不存在'); return }
-    const agent = await ensureLive(task.sessionId)
+    let agent
+    if (rec.subagent) {
+      agent = ctx.agents.get(task.sessionId)
+      if (!agent) {
+        await Promise.resolve()
+        let permSvc; try { permSvc = ctx.get('permissionPresets') } catch { permSvc = undefined }
+        if (!permSvc) {
+          const pj = state.projects[task.projectId]; const mode = accessModeOf(pj && pj.accessMode)
+          const msg = 'permission-unavailable: DSH permissionPresets 服务不可用，无法设置项目权限（' + mode + '）'
+          task.status = 'blocked'; task.blockedAt = now(); task.blocker = '项目权限设置失败，未派发：' + msg; task.error = undefined; task.queueReason = undefined; task.updatedAt = now()
+          updateParentSummary(task, 'permission-blocked'); save(); audit('task-permission-failed', task.id + ' ' + msg)
+          enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：项目权限设置失败（' + msg + '）。请检查 DSH permissionPresets 与项目权限后，用 orch_manage(action=retry, taskId, confirm=true) 重试（重试时会重新设置并回读权限）。')
+          return
+        }
+        // Lazy member creation: the child DSH session does not exist until the first
+        // startActivation. Later cold wakes use sessionData to find the seq baseline.
+        if (!rec.subagentActivated) task.baselineSeq = 0
+        else {
+          const next = await sessionNextSeq(task.sessionId)
+          if (next === undefined) { task.queueReason = '等待成员子会话唤醒'; task.updatedAt = now(); save(); return }
+          task.baselineSeq = next
+        }
+        task.status = 'running'; task.startedAt = task.startedAt || now(); task.updatedAt = now(); task.error = undefined; task.lastActivityAt = now(); task.lastActivitySeq = task.baselineSeq; task.timeoutNotifiedAt = undefined; clearSubmission(task); task.completedAt = undefined
+        updateParentSummary(task, 'running'); save(); audit('task-start', task.id + ' ' + task.sessionId)
+        const p0 = state.projects[task.projectId]
+        enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (p0 ? '\n项目：' + p0.title + (p0.brief ? '\n项目背景：' + p0.brief : '') + (p0.acceptance ? '\n项目验收口径：' + p0.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后一个工作动作提交结构化交付；提交后工具冻结，结束本轮等待负责会话验收，不要轮询。result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
+        return
+      }
+    } else agent = await ensureLive(task.sessionId)
     if (!agent) { task.status = 'running'; retryOrFail(task, '无法恢复执行会话'); return }
     // A member that just reported a transient error may still be finishing its turn.
     // Keep the retry queued until that turn is idle, then assign a fresh baseline; never
@@ -1813,9 +2084,30 @@ export function apply(ctx, config = {}) {
       return h.digest('hex')
     } finally { if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* ignore */ } } }
   }
+  // v1.3: 解析任务工作区根目录。角色/职责工作区记录自带 diskPath；原生工作区（主工作区，或 workspaceMode=current/logical 的成员所在区）
+  // 没有 diskPath，需回落到原生 workspaceRegistry 的 path，否则封存清单会全部退化成 nonlocal。
+  function workspaceRootText(workspaceId, sessionId) {
+    const rec = workspaceId ? state.workspaces[workspaceId] : null
+    if (rec && rec.diskPath) return String(rec.diskPath)
+    const candidates = []
+    // 依次尝试：registry.get(id) → registry.list() 里按 id 匹配 → 执行会话的原生 cwd → 拥有该会话的原生工作区 → 主工作区。
+    const nw = workspaceId ? getWorkspace(workspaceId) : undefined
+    if (nw && nw.path) candidates.push(nw.path)
+    if (!candidates.length && workspaceId) {
+      try { const hit = nativeWorkspaces().find((w) => w && w.id === workspaceId); if (hit && hit.path) candidates.push(hit.path) } catch { /* registry list unavailable */ }
+    }
+    if (sessionId) {
+      try { const ag = ctx.agents.get(sessionId); const cwd = ag && ag.session && (ag.session.header && ag.session.header.cwd) || ag && ag.session && ag.session.cwd; if (cwd) candidates.push(cwd) } catch { /* live agent unavailable */ }
+      try { const owner = workspaceOfSession(sessionId); if (owner && owner.path) candidates.push(owner.path) } catch { /* registry unavailable */ }
+    }
+    if (!candidates.length && workspaceId && workspaceId === state.mainWorkspaceId) { try { const m = mainNative(); if (m && m.path) candidates.push(m.path) } catch { /* registry unavailable */ } }
+    const found = candidates.find((x) => typeof x === 'string' && x)
+    if (found) { if (rec && !rec.diskPath) rec.diskPath = String(found); return String(found) }
+    return ''
+  }
   function manifestEntryFor(task, index, entry) {
     const base = { index, entry: String(entry) }
-    const rootText = state.workspaces[task.workspaceId] && state.workspaces[task.workspaceId].diskPath
+    const rootText = workspaceRootText(task.workspaceId, task.sessionId)
     if (!entry || String(entry).includes('\0') || /[*?\[\]{}]/.test(String(entry)) || /^[a-z][a-z0-9+.-]*:\/\//i.test(String(entry))) return Object.assign(base, { kind: 'nonlocal', exists: false, note: '非本地文件条目，不做文件封存校验' })
     if (!rootText) return Object.assign(base, { kind: 'nonlocal', exists: false, note: '当前执行席位工作区目录不可用，未做文件封存校验' })
     let root
@@ -2072,6 +2364,90 @@ export function apply(ctx, config = {}) {
     dispatchQueue = pending.catch(() => {})
     return pending
   }
+  function resolveDutyForDispatch(caller, args, project) {
+    const spec = args.duty
+    let duty = null
+    const dutyId = optionalText(args.dutyId || (spec && typeof spec === 'object' ? (spec.dutyId || spec.id) : ''), 100)
+    if (dutyId) {
+      duty = state.duties[dutyId]
+      if (!duty) throw new Error('职责不存在：' + dutyId + '；先 orch_team(action="define") 或省略 dutyId 直接传 duty 标题')
+      if (duty.leadId !== caller) throw new Error('该职责属于其他负责人的团队，不能跨负责会话使用')
+      if (duty.status === 'archived') throw new Error('职责已归档：' + duty.title + '；请 define 新职责或换一个')
+    }
+    if (!duty) {
+      let title = ''; let description = ''
+      if (typeof spec === 'string') title = optionalText(spec, 60)
+      else if (spec && typeof spec === 'object') { title = optionalText(spec.title || spec.name, 60); description = optionalText(spec.description || spec.instructions, 4000) }
+      if (!title) throw new Error('动态派发需要 duty（职责名称或对象 {title, description}）或 dutyId；先 orch_team(action="define") 定义职责')
+      duty = Object.values(state.duties).find((d) => d.leadId === caller && d.status !== 'archived' && d.title === title)
+      if (!duty) {
+        const id = shortId('duty'); const at = now(); const desc = description || title
+        duty = state.duties[id] = { id, leadId: caller, title, description: desc, version: 1, status: 'active', createdAt: at, updatedAt: at, history: [{ version: 1, title, description: desc, at, by: caller, reason: 'dispatch-auto-define' }] }
+        audit('duty-defined', id + ' ' + title + ' lead=' + caller + ' (auto)')
+      } else if (description && description !== duty.description) {
+        duty.description = description; duty.version = (Number(duty.version) || 1) + 1; duty.updatedAt = now(); duty.history = Array.isArray(duty.history) ? duty.history : []
+        duty.history.push({ version: duty.version, title: duty.title, description, at: duty.updatedAt, by: caller, reason: 'dispatch-update' })
+        if (duty.history.length > 20) duty.history = duty.history.slice(-20)
+        audit('duty-updated', duty.id + ' ' + duty.title + ' v' + duty.version)
+      }
+    }
+    return duty
+  }
+  function createDutyWorkspace(caller, duty) {
+    const id = 'ws_' + randomBytes(4).toString('hex'); const at = now()
+    const ws = state.workspaces[id] = { id, parentWorkspaceId: state.mainWorkspaceId, kind: 'duty', name: duty.title, roleLabel: duty.title, roleRef: null, dutyId: duty.id, createdAt: at, updatedAt: at, memory: [], stateEntries: [] }
+    entityBase.ensureWorkspace(state.entities, id, { title: duty.title, createdAt: at, updatedAt: at })
+    return ws
+  }
+  async function dispatchDynamicTeam(caller, parent, args, project, info) {
+    const { title, brief, reviewTarget, requestedDeps, waitingFor, at, effort } = info
+    const duty = resolveDutyForDispatch(caller, args, project)
+    const existing = Object.values(state.sessions).filter((r) => r && r.kind === 'worker' && workerOwnerLeadOf(r) === caller && !r.archived && !r.retiredAt && !r.lost && !r.frozen && r.dutyId === duty.id)
+    let mode = optionalText(args.memberMode, 20) || (args.parallel === true ? 'parallel' : 'reuse')
+    if (!['reuse', 'new', 'parallel'].includes(mode)) throw new Error('memberMode 只能是 reuse（复用现有成员）、new（新建成员）或 parallel（并行新建同职责成员）')
+    const requestedMember = optionalText(args.memberSessionId, 120) || optionalText(args.sessionId, 120)
+    if (requestedMember) mode = 'reuse'
+    const workspaceMode = optionalText(args.workspaceMode, 20) || 'current'
+    if (!['current', 'new', 'logical'].includes(workspaceMode)) throw new Error('workspaceMode 只能是 current（沿用当前工作区）、new（新建工作区）或 logical（仅逻辑归属）')
+    let sessionRec = null; let seatCreated = false; let workspaceCreated = false
+    if (mode === 'reuse') {
+      if (requestedMember) {
+        sessionRec = state.sessions[requestedMember]
+        if (!sessionRec || sessionRec.kind !== 'worker') throw new Error('指定的成员会话不存在：' + requestedMember)
+        if (sessionRec.archived) throw new Error('目标成员会话已归档/停用，不能复用')
+        if (sessionRec.lost) throw new Error('目标成员会话已失联，不能复用')
+        if (sessionRec.frozen) throw new Error('目标成员会话已冻结，不能复用')
+        if (workerOwnerLeadOf(sessionRec) !== caller) throw new Error('目标成员会话属于其他负责人或已无归属，不能跨负责会话复用')
+        if (reviewTarget && sessionRec.id === reviewTarget.sessionId) throw new Error('独立审查不能由原执行成员自审：请换一个成员或用 parallel/new 新建')
+      } else sessionRec = existing.find((r) => !activeTaskOf(r.id)) || existing[0] || null
+      if (!sessionRec) mode = 'new'
+    }
+    if (!sessionRec) {
+      let wsRec
+      if (workspaceMode === 'new') { wsRec = createDutyWorkspace(caller, duty); workspaceCreated = true }
+      else { wsRec = state.workspaces[parent.workspaceId] || state.workspaces[state.mainWorkspaceId]; if (!wsRec) { wsRec = state.workspaces[parent.workspaceId] = { id: parent.workspaceId, parentWorkspaceId: null, kind: 'native', name: parent.name || '工作区', roleLabel: '工作区', createdAt: now(), updatedAt: now(), memory: [], stateEntries: [] } } }
+      const seatNo = existing.length + 1
+      const memberName = seatNo > 1 ? duty.title + ' · ' + seatNo : duty.title
+      const binding = { projectId: project.id, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, name: memberName, specialtyRef: 'duty:' + duty.id, specialtyVersion: duty.version, specialtySnapshot: { ref: 'duty:' + duty.id, label: duty.title, name: duty.title, instructions: duty.description, version: duty.version } }
+      const nativeWs = nativeWorkspaceById(wsRec.id) || nativeWorkspaceById(parent.workspaceId) || null
+      // v1.3: 原生工作区（主工作区）记录没有 diskPath，派发时补上原生 path，保证交付产物封存/只读核对有根目录可用。
+      if (nativeWs && nativeWs.path && !wsRec.diskPath) wsRec.diskPath = String(nativeWs.path)
+      sessionRec = await createWorkerSession(parent, wsRec, nativeWs, 'executor', seatNo, effort, binding)
+      seatCreated = true
+      if (workspaceMode === 'logical') sessionRec.logicalOnly = true
+    }
+    sessionRec.dutyId = duty.id; sessionRec.dutyTitle = duty.title; sessionRec.dutyVersion = duty.version
+    sessionRec.specialtySnapshot = { ref: 'duty:' + duty.id, label: duty.title, name: duty.title, instructions: duty.description, version: duty.version }
+    sessionRec.parentSessionId = caller; sessionRec.parentWorkspaceId = state.mainWorkspaceId; sessionRec.ownerLeadId = caller; sessionRec.resident = true; sessionRec.updatedAt = now()
+    const rt = runtime.get(sessionRec.id); if (rt) { refreshPrompt(rt.agent, sessionRec); refreshEntityPrompts() }
+    const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: sessionRec.workspaceId, sessionId: sessionRec.id, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: sessionRec.roleRef || 'executor', roleName: duty.title, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, dynamicTeam: true, specialtyRef: 'duty:' + duty.id, specialtyVersion: duty.version, specialtyLabel: duty.title, seat: sessionRec.seat || 1, assigneeName: sessionRec.name, status: waitingFor.length ? 'waiting' : 'queued', dependsOn: requestedDeps, waitingFor, retries: 0, reasoningEffort: effort || validEffort(undefined, (modelPolicy() && modelPolicy()[modelPolicy().defaultEffort]) || 'low'), reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
+    state.tasks[task.id] = task
+    if (project.status === 'open') { project.status = 'in_progress'; project.updatedAt = at }
+    parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title + ' → ' + duty.title
+    save(); audit('task-created', task.id + ' ' + title + ' -> 职责「' + duty.title + '」v' + duty.version + ' ' + sessionRec.id + (seatCreated ? ' [new-member]' : ' [reused-member]') + (workspaceCreated ? ' [new-workspace]' : ' [ws:' + workspaceMode + ']'))
+    void kickScheduler()
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, memberMode: mode, workspaceMode, seat: task.seat, assignee: sessionRec.name, seatCreated, seatReused: !seatCreated, workspaceCreated, status: task.status, dependsOn: requestedDeps, waitingFor, reasoningEffort: task.reasoningEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, message: (seatCreated ? '已为职责「' + duty.title + '」新建成员会话 ' : '已复用职责「' + duty.title + '」的成员会话 ') + sessionRec.name + (workspaceCreated ? '（新工作区）' : '（沿用当前工作区/逻辑归属）') + '。' + (task.status === 'waiting' ? '已登记依赖，待前置验收通过后自动接续。' : '已进入调度队列。') }
+  }
   async function dispatchTask(caller, args) {
     const parent = state.sessions[caller]
     if (!parent || parent.kind !== 'coordinator' || parent.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前主工作区的项目负责会话可以分派任务')
@@ -2138,6 +2514,9 @@ export function apply(ctx, config = {}) {
       if (specialty.status !== 'active') throw new Error('专长已停用，不能派发新任务：' + specialtyRef)
     }
     const at = now(); const waitingFor = requestedDeps.filter((depId) => state.tasks[depId].status !== 'completed')
+    // v1.3 动态团队：负责会话按项目动态定义职责/成员，不再以固定角色模板/专长目录为派活前提。
+    const dynamicTeam = args.duty !== undefined || args.dutyId || args.memberMode || args.memberSessionId || args.workspaceMode || args.parallel === true
+    if (dynamicTeam) return await dispatchDynamicTeam(caller, parent, args, project, { title, brief, reviewTarget, requestedDeps, waitingFor, at, effort: selectedEffort })
     if (waitingProposal) {
       const task = { id: shortId('task'), projectId: project.id, title, brief, workspaceId: null, sessionId: null, parentSessionId: caller, parentWorkspaceId: parent.workspaceId, roleRef: roleKey, roleName: roleName(state.roles[roleKey]), specialtyRef, specialtyVersion: null, specialtyLabel: waitingProposal.label, seat: null, assigneeName: '〔待专长批准〕' + waitingProposal.label, status: 'waiting', dependsOn: requestedDeps, waitingFor, waitingOnProposal: waitingProposal.id, retries: 0, reasoningEffort: selectedEffort, reviewOf: reviewTarget ? reviewTarget.id : undefined, risk: reviewTarget || args.risk === 'high' ? 'high' : undefined, createdAt: at, updatedAt: at }
       state.tasks[task.id] = task; waitingProposal.taskId = waitingProposal.taskId || task.id; waitingProposal.projectId = waitingProposal.projectId || project.id
@@ -2169,38 +2548,34 @@ export function apply(ctx, config = {}) {
     const sessionId = (binding && binding.sessionId) || randomUUID()
     const seatNo = Math.max(1, Math.floor(Number(seat) || 1))
     const leadShort = leadDisplayName(parent, state.roles) || '负责人'
-    const name = uniqueSessionName(wsRec.id, leadShort + ' · ' + specName)
+    const name = uniqueSessionName(wsRec.id, (binding && binding.name) ? binding.name : (leadShort + ' · ' + specName))
     if (!options.loadedAt) await refreshOptions()
     const presetId = role.preset || state.preferences.presets.worker
     const presetRow = options.presets.find((x) => x.id === presetId && !x.broken)
     if (!presetRow) throw new Error('所选 DSH 预设当前不可用或损坏：' + String(presetId || '未选择') + '；请到调度台检查偏好设置/角色卡')
-    const rec = { id: sessionId, creating: true, lost: false, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: role.label, roleName: roleName(role), projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
+    const rec = { id: sessionId, creating: true, lost: false, subagent: true, subagentActivated: false, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: (binding && binding.dutyTitle) || role.label, roleName: (binding && binding.dutyTitle) || roleName(role), dutyId: binding && binding.dutyId ? binding.dutyId : undefined, dutyTitle: binding && binding.dutyTitle ? binding.dutyTitle : undefined, dutyVersion: binding && binding.dutyVersion ? binding.dutyVersion : undefined, projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[sessionId] = rec
     ensureEntitySessionRec(rec, wsRec.id)
     save()
-    let handle
-    let initialRoute
     try {
-      const options = {}
       // Resolve from the user's persisted preference first, never from the coordinator's
       // third-party route. Only an explicit role override or an unavailable primary route
       // can select another model; fallback decisions are recorded on the session and task.
       const parentAgent = ctx.agents.get(parent.id)
       const route = await resolveWorkerModel(role, parentAgent, effort)
       if (!route.selection) throw new Error('无法确定子会话模型：' + ((route.rejectedCandidates || []).join('；') || '没有可用模型') + '。请检查官方模型凭据，或调整模型偏好/角色卡')
-      options.agentOptions = Object.assign({}, route.selection)
-      initialRoute = route
-      handle = await ctx.agents.create({ sessionId, meta: { cwd: nativeWs.path || wsRec.diskPath, agentPreset: rec.agentPreset }, agentOptions: options.agentOptions })
+      const cwd = (nativeWs && nativeWs.path) || wsRec.diskPath
+      if (!cwd) throw new Error('工作区目录不可用：既没有原生工作区 path，也没有 diskPath（' + wsRec.id + '）')
+      rec.subagentModel = Object.assign({}, route.selection)
+      rec.subagentCwd = cwd
+      rec.subagentPreset = rec.agentPreset
+      recordModelRoute(rec, route, undefined)
     } catch (e) { delete state.sessions[sessionId]; save(); throw e }
-    runtime.set(sessionId, { agent: handle.agent, handle, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
-    try { if (nativeWs.attachSession) await nativeWs.attachSession(sessionId) } catch (e) { warn('attach failed', sessionId, e && e.message || String(e)) }
-    const agent = handle.agent
-    try { if (options.agentOptions && options.agentOptions.model) agent.model.select(options.agentOptions) } catch (e) { warn('role model select failed', sessionId, e && e.message || String(e)) }
-    recordModelRoute(rec, initialRoute, undefined); save();
-    try { ctx.sessionTitle.rename(agent.session, name) } catch (e) { warn('title rename failed', sessionId, e && e.message || String(e)) }
-    configureAgent(agent, rec)
-    audit('seat-created', roleKey + '/' + seatNo + ' ' + name + ' ' + sessionId)
+    // Members are DSH subagents of the coordinator: no agents.create and no
+    // workspace attachSession here. The child session is materialised lazily by
+    // subagents.startActivation on the first assigned task.
     delete rec.creating; rec.updatedAt = now(); save()
+    audit('seat-created', roleKey + '/' + seatNo + ' ' + name + ' ' + sessionId + ' subagent-pending')
     return rec
   }
   function authorizedTarget(caller, targetId, scope) {
@@ -2974,6 +3349,7 @@ export function apply(ctx, config = {}) {
       if (t.sessionId) {
         const live = ctx.agents.get(t.sessionId)
         if (live && live.status === 'running' && typeof live.cancel === 'function') { try { live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent on terminate failed', t.sessionId, e && e.message || String(e)) } }
+        else if (!live) await interruptColdSubagent(state.sessions[t.sessionId]);
       }
     }
     p.status = 'cancelled'; p.cancelledAt = at; p.cancelledBy = 'user'; p.cancelReason = reason; p.updatedAt = at; p.updatedBy = 'user'
@@ -3013,6 +3389,67 @@ export function apply(ctx, config = {}) {
     }
     throw new Error('项目动作只能是 list/get/create/update')
   }
+  function unifiedProfileView(rec, sessionId, wsId) {
+    const ent = state.entities
+    const card = entityBase.effectiveRoleCard(ent, sessionId)
+    const sp = (ent.sessions && ent.sessions[sessionId]) || {}
+    const wp = (ent.workspaces && ent.workspaces[wsId]) || {}
+    const projIds = Object.values(state.projects || {}).filter((p) => p && (p.ownerSessionId === sessionId || (Array.isArray(p.members) && p.members.includes(sessionId)))).map((p) => p.id)
+    const taskIds = Object.values(state.tasks || {}).filter((t) => t && (t.sessionId === sessionId || t.parentSessionId === sessionId)).map((t) => t.id)
+    const isLead = !!rec && rec.kind === 'coordinator'
+    const isWorker = !!rec && rec.kind === 'worker'
+    return {
+      sessionId,
+      identity: { card, history: (sp.roleCardHistory || []).slice(-10), workspaceCard: wp.roleCard || null, note: '人设=工作区底色+会话私有覆盖；修改留历史可回退' },
+      memory: { private: sp.memory || [], shared: wp.memory || [], note: '会话私有记忆只属于本会话并覆盖工作区同名条目；工作区共享只放共同规范；长期偏好须用户确认' },
+      state: { private: sp.stateEntries || [], shared: wp.stateEntries || [] },
+      permissions: { view: isLead ? 'coordinator（只协调/只读核对/验收，不亲自执行）' : isWorker ? 'member（只执行本会话任务并向负责会话上报；不能派活/改职责/管理）' : 'generic（普通原生会话：只管理自己的档案）', canDispatch: isLead, canExecute: !isLead, canManage: isLead, duty: rec && rec.dutyId ? rec.dutyTitle : null, note: '权限由配置与角色边界控制；动态职责不改变权限' },
+      relations: { workspaceId: wsId, dutyId: (rec && rec.dutyId) || null, dutyTitle: (rec && rec.dutyTitle) || null, dutyVersion: (rec && rec.dutyVersion) || null, leadId: rec ? (rec.kind === 'coordinator' ? rec.id : workerOwnerLeadOf(rec)) : null, projectIds: projIds, taskIds: taskIds.slice(-50) },
+      budget: entityBase.PROFILE_BUDGET,
+    }
+  }
+  function teamTool(caller, args) {
+    const c = state.sessions[caller]
+    if (!c || c.kind !== 'coordinator' || c.workspaceId !== state.mainWorkspaceId) throw new Error('只有当前主工作区的项目负责会话可以管理团队职责')
+    const action = String(args.action || 'list')
+    const own = (id) => { const d = state.duties[id]; if (!d) throw new Error('职责不存在：' + id); if (d.leadId !== caller) throw new Error('该职责属于其他负责人的团队，不能跨负责会话修改'); return d }
+    const membersOf = (dutyId) => Object.values(state.sessions).filter((r) => r && r.kind === 'worker' && workerOwnerLeadOf(r) === caller && !r.archived && !r.retiredAt && r.dutyId === dutyId)
+    const brief = (d) => ({ id: d.id, title: d.title, description: d.description, version: d.version, status: d.status, leadId: d.leadId, members: membersOf(d.id).map((m) => ({ sessionId: m.id, name: m.name, dutyId: m.dutyId, dutyTitle: m.dutyTitle, dutyVersion: m.dutyVersion, seat: m.seat || 1, archived: !!m.archived })), history: (d.history || []).slice(-10), updatedAt: d.updatedAt })
+    if (action === 'list') return clone({ ok: true, duties: Object.values(state.duties).filter((d) => d.leadId === caller && d.status !== 'archived').map(brief), hint: '职责由负责会话按项目动态定义；旧的角色模板/专长目录仅作历史数据，不再作为派活前提。' })
+    const title = optionalText(args.title, 60)
+    const description = optionalText(args.description, 4000)
+    if (action === 'define') {
+      if (!title) throw new Error('define 需要 title（职责名称，如 需求分析 / UI设计 / 程序开发 / 测试审查）')
+      const dup = Object.values(state.duties).find((d) => d.leadId === caller && d.status !== 'archived' && d.title === title)
+      if (dup) throw new Error('已有同名职责：' + dup.id + '；修改请用 update/rename，或换一个标题')
+      const id = shortId('duty'); const at = now(); const desc = description || title
+      const d = { id, leadId: caller, title, description: desc, version: 1, status: 'active', createdAt: at, updatedAt: at, history: [{ version: 1, title, description: desc, at, by: caller, reason: optionalText(args.reason, 300) || 'define' }] }
+      state.duties[id] = d; save(); audit('duty-defined', id + ' ' + title + ' lead=' + caller)
+      return clone({ ok: true, duty: brief(d), message: '已定义职责「' + title + '」。用 orch_dispatch(projectId, title, brief, dutyId="' + id + '", memberMode="reuse"|"new"|"parallel", workspaceMode="current"|"new"|"logical") 派活。' })
+    }
+    if (action === 'update' || action === 'rename') {
+      const d = own(optionalText(args.dutyId, 100))
+      if (d.status === 'archived') throw new Error('职责已归档，不能修改；请重新 define')
+      const nextTitle = action === 'rename' ? (title || '') : (title || d.title)
+      const nextDesc = description || d.description
+      if (!nextTitle) throw new Error('title 不能为空')
+      if (nextTitle === d.title && nextDesc === d.description) return clone({ ok: true, duty: brief(d), changed: false, message: '职责没有实质变化，未写入新版本' })
+      const before = { title: d.title, description: d.description, version: d.version }
+      d.title = nextTitle; d.description = nextDesc; d.version = (Number(d.version) || 1) + 1; d.updatedAt = now()
+      d.history = Array.isArray(d.history) ? d.history : []
+      d.history.push({ version: d.version, title: d.title, description: d.description, at: d.updatedAt, by: caller, reason: optionalText(args.reason, 300) || (action === 'rename' ? 'rename' : 'update'), from: before })
+      if (d.history.length > 20) d.history = d.history.slice(-20)
+      save(); audit('duty-updated', d.id + ' ' + d.title + ' v' + d.version)
+      return clone({ ok: true, duty: brief(d), changed: true, message: '职责已更新到 v' + d.version + '；改职责只影响之后的派发，旧任务、旧历史与旧私有记忆保持不变。' })
+    }
+    if (action === 'archive') {
+      const d = own(optionalText(args.dutyId, 100))
+      if (d.status === 'archived') return clone({ ok: true, duty: brief(d), changed: false })
+      d.status = 'archived'; d.updatedAt = now(); save(); audit('duty-archived', d.id + ' ' + d.title)
+      return clone({ ok: true, duty: brief(d), changed: true, message: '职责已归档；其成员会话保留为普通成员（可继续复用或另行改职责）。' })
+    }
+    throw new Error('未知团队动作：' + action + '（可用 list/define/update/rename/archive）')
+  }
   function profileTool(caller, args) {
     syncNativeEntities()
     const rec = state.sessions[caller]; const nw = workspaceOfSession(caller)
@@ -3027,7 +3464,7 @@ export function apply(ctx, config = {}) {
     const isCoordinator = rec && rec.kind === 'coordinator' && rec.workspaceId === state.mainWorkspaceId
     if (action === 'get') {
       const prefs = clone(state.entities.user.preferences)
-      return clone({ ok: true, sessionId: caller, workspaceId: wsId, roleCard: entityBase.effectiveRoleCard(state.entities, caller), ownOverrides: sessionProfile.roleCard, workspaceRoleCard: wsProfile.roleCard, memory: sessionProfile.memory, state: sessionProfile.stateEntries, workspaceTitle: wsProfile.title, confirmedPreferences: rec && rec.kind === 'worker' ? prefs.filter((p) => p.scope === 'global') : prefs, workspaceMemory: wsProfile.memory, workspaceState: wsProfile.stateEntries, pendingObservations: isCoordinator ? state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)) : undefined, hint: '只用本会话档案记录私有细节。updateRole 只改你的会话角色卡，不改工作区职责或权限。' })
+      return clone({ ok: true, sessionId: caller, workspaceId: wsId, roleCard: entityBase.effectiveRoleCard(state.entities, caller), ownOverrides: sessionProfile.roleCard, workspaceRoleCard: wsProfile.roleCard, memory: sessionProfile.memory, state: sessionProfile.stateEntries, workspaceTitle: wsProfile.title, confirmedPreferences: rec && rec.kind === 'worker' ? prefs.filter((p) => p.scope === 'global') : prefs, workspaceMemory: wsProfile.memory, workspaceState: wsProfile.stateEntries, pendingObservations: isCoordinator ? state.entities.user.observations.filter((o) => o.evidenceSessionId === caller || descendant(o.evidenceSessionId, caller)) : undefined, unified: unifiedProfileView(rec, caller, wsId), budget: entityBase.PROFILE_BUDGET, hint: '只用本会话档案记录私有细节。updateRole 只改你的会话角色卡并保留历史（可用 revertRole 回退），不改工作区职责或权限。' })
     }
     if (action === 'updateRole') {
       const patch = {}; for (const k of ['label', 'name', 'instructions']) if (args[k] !== undefined) patch[k] = args[k]
@@ -3036,12 +3473,14 @@ export function apply(ctx, config = {}) {
       return clone({ ok: true, sessionId: caller, roleCard: entityBase.effectiveRoleCard(state.entities, caller), updated: card })
     }
     if (action === 'resetRole') { entityBase.setRoleCard(state.entities, 'session', caller, { reset: true }, caller); save(); audit('entity-role-reset', caller); refreshEntityPrompts(); return clone({ ok: true, sessionId: caller, roleCard: entityBase.effectiveRoleCard(state.entities, caller) }) }
+    if (action === 'revertRole') { const out = entityBase.revertRoleCard(state.entities, 'session', caller, args.historyIndex, caller); save(); audit('entity-role-reverted', caller + ' ' + String(out.revertedTo || '')); refreshEntityPrompts(); return clone({ ok: true, sessionId: caller, roleCard: entityBase.effectiveRoleCard(state.entities, caller), revertedTo: out.revertedTo }) }
     const entryActions = { setMemory: ['memory', 'set'], deleteMemory: ['memory', 'delete'], setState: ['stateEntries', 'set'], deleteState: ['stateEntries', 'delete'] }
     if (entryActions[action]) {
       const [field, op] = entryActions[action]
       const out = entityBase.editEntries(state.entities, 'session', caller, field, { action: op, key: args.key, value: args.value, expectedRevision: args.expectedRevision, requireRevision: args.expectedRevision === undefined && op === 'set' }, caller)
-      save(); audit('entity-' + op, caller + ' ' + field + ':' + String(args.key || '')); refreshEntityPrompts()
-      return clone({ ok: true, sessionId: caller, [field === 'memory' ? 'memory' : 'state']: out.entries, revision: out.revision })
+      const changed = out.changed !== undefined ? out.changed : true
+      if (changed) { save(); audit('entity-' + op, caller + ' ' + field + ':' + String(args.key || '')); refreshEntityPrompts() }
+      return clone({ ok: true, sessionId: caller, [field === 'memory' ? 'memory' : 'state']: out.entries, revision: out.revision, changed, unchanged: !!out.unchanged })
     }
     if (action === 'rememberPreference' || action === 'observePreference') {
       if (rec && rec.kind === 'worker' && action === 'rememberPreference') throw new Error('执行成员只可提出偏好观察候选，不能记录为已确认的用户偏好')
@@ -3106,7 +3545,10 @@ export function apply(ctx, config = {}) {
         if (msgSeatConflict) throw new Error('不能恢复该任务：' + seatConflictHint(task, msgSeatConflict))
         const prior = task.status
         task.status = 'running'; task.blocker = undefined; task.needsReportAt = undefined; task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
-        try { const current = await ensureLive(id); if (current) task.baselineSeq = current.session.seq } catch (e) { warn('resume report failed', id, e && e.message || String(e)) }
+        try {
+          const current = await ensureLive(id); if (current) task.baselineSeq = current.session.seq
+          else if (state.sessions[id] && state.sessions[id].subagent) { const next = await sessionNextSeq(id); if (next !== undefined) task.baselineSeq = next }
+        } catch (e) { warn('resume report failed', id, e && e.message || String(e)) }
         save(); audit('member-resumed', task.id + ' from=' + prior)
       }
       // If the member is still running, deliverPending sends ordinary leader input with steer.
@@ -3125,6 +3567,7 @@ export function apply(ctx, config = {}) {
       if (['completed', 'cancelled'].includes(task.status)) throw new Error('任务已经结束')
       clearSubmission(task); task.status = 'cancelled'; task.updatedAt = now(); task.result = '已由负责会话取消'; save(); audit('task-cancel', task.id + ' ' + String(task.sessionId || '')); dependencyBlocked(task, '前置任务已取消，保持等待；请重试该前置或取消下游。')
       const live = ctx.agents.get(task.sessionId); if (live && live.status === 'running') { try { live.cancel({ kind: 'parent' }) } catch (e) { warn('cancel agent failed', task.sessionId, e && e.message || String(e)) } }
+      else await interruptColdSubagent(state.sessions[task.sessionId]);
       return { ok: true, taskId: task.id, status: 'cancelled' }
     }
     if (action === 'accept' || action === 'reject') {
@@ -3144,8 +3587,14 @@ export function apply(ctx, config = {}) {
       if (rejSeatConflict && !['queued', 'waiting'].includes(rejSeatConflict.status)) throw new Error('不能打回返工：' + seatConflictHint(task, rejSeatConflict))
       // Rejection returns to the SAME member, unlocks its tools, and keeps its private context.
       clearSubmission(task); task.status = 'running'; task.completedAt = undefined; task.lastProgress = '验收反馈：' + note.slice(0, 1000); task.updatedAt = at; task.lastActivityAt = at; task.timeoutNotifiedAt = undefined
-      const agent = await ensureLive(task.sessionId); if (!agent) { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
-      configureAgent(agent, state.sessions[task.sessionId]); task.baselineSeq = agent.session.seq; updateParentSummary(task, '返工中'); save(); audit('task-rejected', task.id + ' by ' + caller)
+      const recRej = state.sessions[task.sessionId]
+      const agent = recRej && recRej.subagent ? ctx.agents.get(task.sessionId) : await ensureLive(task.sessionId)
+      if (agent) { configureAgent(agent, recRej); task.baselineSeq = agent.session.seq }
+      else if (recRej && recRej.subagent) {
+        const next = await sessionNextSeq(task.sessionId); if (next === undefined) { task.status = 'failed'; task.error = '无法唤醒原执行成员子会话'; save(); dependencyBlocked(task, '上游返工无法唤醒成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
+        task.baselineSeq = next
+      } else { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
+      updateParentSummary(task, '返工中'); save(); audit('task-rejected', task.id + ' by ' + caller)
       enqueue(caller, task.sessionId, task.id, 'instruction', '验收未通过，已解锁工具，请在同一会话继续返工，完成后重新用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后工作动作提交。\n负责会话验收意见：' + note)
       return { ok: true, taskId: task.id, status: 'running', verdict: 'rejected', review, sameSessionId: task.sessionId }
     }
@@ -3180,7 +3629,7 @@ export function apply(ctx, config = {}) {
     if (!Number.isInteger(index) || index < 0 || index >= list.length) throw new Error('artifact 不在本次交付声明的清单中；不能读取任意路径或未声明文件。')
     const entry = String(list[index] || '').trim()
     if (!entry || entry.includes('\0') || /[*?\[\]{}]/.test(entry) || /^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) throw new Error('仅支持已声明的本地文件条目，不支持链接、通配符或 URL。')
-    const rootText = state.workspaces[task.workspaceId] && state.workspaces[task.workspaceId].diskPath
+    const rootText = workspaceRootText(task.workspaceId, task.sessionId)
     if (!rootText) throw new Error('找不到此任务的角色工作区根目录。')
     let root
     try { root = fs.realpathSync(rootText) } catch { throw new Error('角色工作区根目录不存在或不可访问。') }
@@ -3320,6 +3769,7 @@ export function apply(ctx, config = {}) {
   tool('project', '项目负责会话专用。为当前负责会话建立、查看或更新项目。先 create/list 管理自己的项目；每个项目记录目标 brief 与验收标准 acceptance，并绑定派发的任务。只能看到和修改本会话负责的项目，不接管其他项目。', schema({ action: en(['list', 'get', 'create', 'update'], '操作：list/get/create/update'), projectId: str('项目 ID；get/update 必填'), title: str('项目主题'), brief: str('项目目标、范围与边界'), acceptance: str('验收标准'), status: en(['open', 'in_progress', 'paused', 'done', 'cancelled'], '项目状态'), accessMode: en(['full', 'workspace'], '项目访问模式：full=完全访问（danger-full-access），workspace=仅工作区可写；默认 full，仅影响之后派发'), members: { type: 'array', items: { type: 'string' }, description: '可选：项目成员会话 ID；成员可读写该项目级记忆' } }, []), async (args, exec) => projectTool(exec.agent && exec.agent.id, args))
   tool('profile', '所有工作区/会话通用档案工具。get 查看自己的角色卡、私有记忆与状态；updateRole/resetRole 只改本会话角色卡；setMemory/deleteMemory、setState/deleteState 只改本会话私有档案（同名更新传 expectedRevision，冲突会拒绝）。rememberPreference 仅负责会话记录用户明确偏好，必须附用户原话 quote；observePreference 可记录猜测为候选，不能自行确认。共同规范不要写入私有档案。', schema({ action: en(['get', 'updateRole', 'resetRole', 'setMemory', 'deleteMemory', 'setState', 'deleteState', 'rememberPreference', 'observePreference'], '档案操作'), key: str('记忆/状态/偏好键'), value: str('值（精简、长期有用）'), expectedRevision: { type: 'number', description: '更新已有条目时的版本号，先读取避免覆盖' }, label: str('本会话职责短标签'), name: str('本会话角色名'), instructions: str('本会话职责与行为说明'), quote: str('用户明确说过的原话/明确指示，用于 confirmed 偏好'), scope: str('偏好作用域，如 global 或项目主题'), confidence: en(['low', 'medium', 'high'], '观察的置信度；候选仍待用户确认') }, ['action']), async (args, exec) => profileTool(exec.agent && exec.agent.id, args))
   tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
+  tool('team', '项目负责会话专用（v1.3 动态团队）：按项目动态定义、改名、修改职责；职责只描述工作内容，不改变权限。action=list 查看自己名下职责与成员；define 新建职责（title、description）；update/rename 修改职责（版本+1 并保留历史，只影响之后的任务）；archive 归档不再使用的职责（成员会话保留为普通成员）。成员会话通过 orch_dispatch 的 duty/dutyId + memberMode(reuse|new|parallel)/memberSessionId + workspaceMode(current|new|logical) 选择复用或新建。不能操作其他负责人的职责与成员。', schema({ action: en(['list', 'define', 'update', 'rename', 'archive'], '操作'), dutyId: str('职责 ID（update/rename/archive 必填）'), title: str('职责名称，如 需求分析 / UI设计 / 程序开发 / 测试审查'), description: str('职责说明：做什么、交付什么、边界（不涉及权限）'), reason: str('修改原因（写入历史）') }, ['action']), async (args, exec) => teamTool(exec.agent && exec.agent.id, args))
   tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 自动复用你名下该专长的常驻成员会话（同一负责人同一专长只有一条常驻会话、跨项目复用；成员正忙时任务排队等待，不会另建分身）。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), specialtyRef: str('可选：执行专长 ID；先 orch_specialty list 查该角色可用专长，省略用角色默认专长'), specialtyProposal: { type: 'object', description: '可选：当现有专长都不合适时提议新专长（label、name、instructions、reason）；不会立即创建，任务保持等待直到用户批准或拒绝', properties: { label: str('专长短标签'), name: str('专长名称'), instructions: str('专长职责说明'), reason: str('为什么需要新专长') }, additionalProperties: false }, sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
   tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地文件会在封存时记录 SHA-256，验收前变化或缺失将阻止验收' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
   const entrySchema = schema({ scope: en(['session', 'workspace', 'project', 'specialty'], '存储范围：session 私有；workspace 角色/工作区共享；project 项目级（仅本项目 owner/成员/用户）；specialty 专长共享（该专长所有项目可用）'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID'), projectId: str('目标项目 ID（scope=project）'), specialtyId: str('目标专长 ID（scope=specialty）') }, [])
@@ -3373,6 +3823,86 @@ export function apply(ctx, config = {}) {
     for (const rec of Object.values(state.sessions)) { try { const a = ctx.agents.get(rec.id); if (a) live.push(rec.id) } catch { /* ignore */ } }
     return { liveSessions: live, legacySessions: state.legacySessionIds.filter((sid) => !state.sessions[sid]).map((sid) => ({ id: sid, title: nativeSessionTitle(sid), workspaceId: state.mainWorkspaceId })), storageDir: dataDir, nativeWorkspaces: nativeWorkspaces().map((w) => ({ id: w.id, title: w.title || w.id, path: w.path || '', sessionCount: (w.sessionIds || []).length })), main: mainNative() ? { id: state.mainWorkspaceId, title: mainNative().title || state.workspaces[state.mainWorkspaceId].name, path: mainNative().path || '' } : null, workersRoot: state.mainWorkspaceId && mainNative() ? path.join(mainNative().path || '', '.orchestrator', workersRootName) : null, options: clone(options) }
   }
+  // v1.3.1 界面数据接口：每个编排会话的完整细节（/state 与 /summary 共用）。
+  // 只扩展编排会话（coordinator / worker）；非编排会话不在此映射中、按原样返回。
+  function buildSessionDetails() {
+    const roles = state.roles || {}
+    const duties = state.duties || {}
+    const specialties = state.specialties || {}
+    const projects = state.projects || {}
+    const tasks = state.tasks || {}
+    const wss = state.workspaces || {}
+    const ent = state.entities || {}
+    const entSessions = ent.sessions || {}
+    const entWorkspaces = ent.workspaces || {}
+    const entProjects = ent.projects || {}
+    const archivedMap = state.archivedLeads || {}
+    const allTasks = Object.values(tasks).filter(Boolean)
+    const ownedProjects = new Map()
+    for (const p of Object.values(projects)) { if (!p || !p.ownerSessionId) continue; const a = ownedProjects.get(p.ownerSessionId) || []; a.push(p.id); ownedProjects.set(p.ownerSessionId, a) }
+    const wsName = (id) => { if (!id) return ''; return (wss[id] && (wss[id].name || wss[id].title)) || (entWorkspaces[id] && entWorkspaces[id].title) || id }
+    const out = {}
+    for (const rec of Object.values(state.sessions)) {
+      if (!rec || !rec.id) continue
+      if (rec.kind !== 'coordinator' && rec.kind !== 'worker') continue
+      const ws = wss[rec.workspaceId] || null
+      const parentRec = rec.parentSessionId ? state.sessions[rec.parentSessionId] || null : null
+      const ownerLeadId = rec.kind === 'coordinator' ? rec.id : workerOwnerLeadOf(rec)
+      const ownerLead = ownerLeadId ? state.sessions[ownerLeadId] || null : null
+      const roleRec = rec.roleRef ? roles[rec.roleRef] || null : null
+      const sp = (rec.specialtyRef && specialties[rec.specialtyRef]) || null
+      const duty = rec.dutyId ? duties[rec.dutyId] || null : null
+      const projectIds = []
+      if (rec.projectId) projectIds.push(rec.projectId)
+      for (const pid of (ownedProjects.get(rec.id) || [])) if (!projectIds.includes(pid)) projectIds.push(pid)
+      const mineTasks = allTasks.filter((t) => t.sessionId === rec.id || t.parentSessionId === rec.id)
+      const taskCounts = { total: mineTasks.length, done: 0, active: 0, failed: 0, cancelled: 0 }
+      for (const t of mineTasks) { if (t.status === 'completed') taskCounts.done++; else if (t.status === 'cancelled') taskCounts.cancelled++; else if (t.status === 'failed') taskCounts.failed++; else taskCounts.active++ }
+      const activeTask = mineTasks.filter((t) => t.sessionId === rec.id && !['completed', 'cancelled', 'failed'].includes(t.status)).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0] || null
+      let stateKey = 'idle'
+      if (rec.lost || rec.frozen) stateKey = 'lost'
+      else if (activeTask) stateKey = TEAM_STATE_LABELS[activeTask.status] ? activeTask.status : 'idle'
+      const sprof = entSessions[rec.id] || {}
+      const memory = Array.isArray(sprof.memory) ? sprof.memory : (Array.isArray(rec.memory) ? rec.memory : [])
+      const stateEntries = Array.isArray(sprof.stateEntries) ? sprof.stateEntries : (Array.isArray(rec.stateEntries) ? rec.stateEntries : [])
+      // 适用共享记忆：主工作区 / 所属（角色）工作区 / 上级工作区 / 关联项目（同名条目按来源分别保留，不覆盖）
+      const sharedMemory = []
+      const seen = new Set()
+      const pushShared = (source, sourceId, entries) => {
+        for (const e of (Array.isArray(entries) ? entries : [])) {
+          if (!e || !e.key) continue
+          const k = source + '|' + sourceId + '|' + e.key
+          if (seen.has(k)) continue
+          seen.add(k)
+          sharedMemory.push({ key: e.key, value: e.value, source, sourceId, sourceName: source === 'project' ? ((projects[sourceId] && projects[sourceId].title) || sourceId) : wsName(sourceId), updatedAt: e.updatedAt || null })
+        }
+      }
+      if (state.mainWorkspaceId) pushShared('main', state.mainWorkspaceId, (entWorkspaces[state.mainWorkspaceId] || {}).memory)
+      if (rec.workspaceId && rec.workspaceId !== state.mainWorkspaceId) pushShared(ws && ws.kind === 'role' ? 'role-workspace' : 'workspace', rec.workspaceId, (entWorkspaces[rec.workspaceId] || {}).memory)
+      if (rec.parentWorkspaceId && rec.parentWorkspaceId !== state.mainWorkspaceId && rec.parentWorkspaceId !== rec.workspaceId) pushShared('parent-workspace', rec.parentWorkspaceId, (entWorkspaces[rec.parentWorkspaceId] || {}).memory)
+      for (const pid of projectIds) pushShared('project', pid, (entProjects[pid] || {}).memory)
+      out[rec.id] = {
+        id: rec.id, sessionId: rec.id, name: rec.name || rec.id, displayName: leadDisplayName(rec, roles),
+        kind: rec.kind,
+        workspaceId: rec.workspaceId || null, workspaceName: wsName(rec.workspaceId),
+        parentWorkspaceId: rec.parentWorkspaceId || null, parentWorkspaceName: wsName(rec.parentWorkspaceId),
+        roleRef: rec.roleRef || null, roleLabel: (roleRec && roleRec.label) || rec.roleLabel || null, roleName: (roleRec && roleRec.name) || rec.roleName || null,
+        specialtyRef: rec.specialtyRef || null, specialtyLabel: (sp && sp.label) || rec.specialtyLabel || null, specialtyName: (sp && sp.name) || (rec.specialtySnapshot && rec.specialtySnapshot.name) || null, specialtyVersion: rec.specialtyVersion || (sp && sp.version) || null,
+        dutyId: rec.dutyId || null, dutyTitle: (duty && duty.title) || rec.dutyTitle || null, dutyName: (duty && duty.title) || rec.dutyTitle || null, dutyDescription: (duty && duty.description) || '', dutyVersion: (duty && duty.version) || rec.dutyVersion || null, dutyStatus: duty ? (duty.status === 'archived' ? 'archived' : 'active') : null, dutyArchived: duty ? duty.status === 'archived' : false,
+        parentSessionId: rec.parentSessionId || null, parentSessionName: parentRec ? (parentRec.name || parentRec.id) : null,
+        ownerLeadId: ownerLeadId || null, ownerLeadName: ownerLead ? (ownerLead.name || ownerLead.id) : null,
+        state: stateKey, stateLabel: TEAM_STATE_LABELS[stateKey] || stateKey,
+        resident: !!rec.resident, seat: rec.seat === undefined || rec.seat === null ? null : rec.seat, locked: !!rec.locked, archived: !!rec.archived || !!rec.retiredAt || !!archivedMap[rec.id], frozen: !!rec.frozen, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null,
+        projectId: rec.projectId || null, projectTitle: rec.projectId && projects[rec.projectId] ? (projects[rec.projectId].title || rec.projectId) : null,
+        projectIds, projectCount: projectIds.length,
+        taskIds: mineTasks.map((t) => t.id), taskCount: mineTasks.length, taskCounts,
+        currentTaskId: activeTask ? activeTask.id : null, currentTaskTitle: activeTask ? (activeTask.title || '') : null,
+        memory, stateEntries, sharedMemory,
+        createdAt: rec.createdAt || null, updatedAt: rec.updatedAt || null, lastUpdateAt: rec.lastUpdateAt || rec.updatedAt || null, lastUpdate: rec.lastUpdate || null, lastSummary: rec.lastSummary || '',
+      }
+    }
+    return out
+  }
   // Lightweight summary for frequent UI polling (never the full task/inbox/audit/entity state).
   function getSummary() {
     try { reconcileArchivedLeads() } catch (e) { warn('summary reconcile failed', e && e.message || String(e)) }
@@ -3383,7 +3913,7 @@ export function apply(ctx, config = {}) {
     const statusCounts = {}
     for (const t of tasks) statusCounts[t.status] = (statusCounts[t.status] || 0) + 1
     const sessions = {}
-    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id] || !!rec.archived, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, frozen: !!rec.frozen }
+    for (const rec of Object.values(state.sessions)) sessions[rec.id] = { id: rec.id, name: rec.name, displayName: leadDisplayName(rec, state.roles), archived: !!archivedMap[rec.id] || !!rec.archived, kind: rec.kind, roleRef: rec.roleRef, roleLabel: rec.roleLabel, workspaceId: rec.workspaceId, parentSessionId: rec.parentSessionId || null, seat: rec.seat, locked: !!rec.locked, lost: !!rec.lost, lostReason: rec.lostReason || null, retiredAt: rec.retiredAt || null, lastSummary: rec.lastSummary, lastUpdate: rec.lastUpdate, lastUpdateAt: rec.lastUpdateAt, projectId: rec.projectId || null, ownerLeadId: rec.ownerLeadId || ((rec.kind === 'worker' && rec.parentSessionId && state.sessions[rec.parentSessionId] && state.sessions[rec.parentSessionId].kind === 'coordinator') ? rec.parentSessionId : null), specialtyRef: rec.specialtyRef || null, specialtyVersion: rec.specialtyVersion || null, specialtyLabel: rec.specialtyLabel || null, dutyId: rec.dutyId || null, dutyTitle: rec.dutyTitle || null, dutyVersion: rec.dutyVersion || null, frozen: !!rec.frozen }
     const workspaces = {}
     for (const wr of Object.values(state.workspaces)) workspaces[wr.id] = { id: wr.id, parentWorkspaceId: wr.parentWorkspaceId || null, kind: wr.kind, name: wr.name, roleRef: wr.roleRef, roleLabel: wr.roleLabel, diskPath: wr.diskPath, locked: !!wr.locked, archived: !!wr.archived, hidden: !!wr.hidden, retiredAt: wr.retiredAt || null }
     const projects = {}
@@ -3418,6 +3948,7 @@ export function apply(ctx, config = {}) {
       l.linkedWorkspaces = Array.isArray(lk.workspaces) ? clone(lk.workspaces) : []
       l.linkedSessions = Array.isArray(lk.sessions) ? clone(lk.sessions) : []
       l.linkedUpdatedAt = lk.updatedAt || null
+      l.duties = Object.values(state.duties || {}).filter((d) => d.leadId === l.id && d.status !== 'archived').map((d) => ({ id: d.id, title: d.title, version: d.version }))
     }
     const archivedLeads = Object.entries(archivedMap).map(([id, r]) => {
       const d = allLeads.find((l) => l.id === id) || null
@@ -3440,17 +3971,19 @@ export function apply(ctx, config = {}) {
     const activeTasks = tasks.filter((t) => !['completed', 'cancelled', 'failed'].includes(t.status) && (!t.projectId || visibleProjectIds.has(t.projectId))).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, 60).map(compactTask)
     const openQuestions = Object.values(state.userQuestions).filter((q) => q.status === 'open' && (!q.projectId || visibleProjectIds.has(q.projectId)))
     return { ok: true, data: {
+      sessionDetails: buildSessionDetails(),
       version: state.version, mainWorkspaceId: state.mainWorkspaceId, mainSince: state.mainSince, legacySessionIds: state.legacySessionIds,
       config: clone(state.config), preferences: clone(state.preferences), roles: clone(state.roles),
       workspaces, sessions, projects, activeTasks, taskCounts: statusCounts, taskTotal: tasks.length, inboxTotal: state.inbox.length, auditTotal: state.audit.length, unread: state.inbox.filter((m) => !m.readAt).length,
       specialties: specialtiesOut, leads, hiddenLeads, archivedLeads, linkedResources: clone(linkedAll), roleProposals: clone(state.roleProposals.slice(-100).map(proposalSummary)), memoryCandidates: clone(state.memoryCandidates.slice(-200)), promotions: clone(state.promotions.slice(-200)), memoryHistory: clone(state.memoryHistory.slice(-200)),
+      duties: Object.values(state.duties || {}).map((d) => clone({ id: d.id, leadId: d.leadId, title: d.title, description: d.description, version: d.version, status: d.status, history: (d.history || []).slice(-10), updatedAt: d.updatedAt })), release: RELEASE,
       leadWait: clone(state.leadWait), userQuestions: clone(openQuestions), storage: { dataDir, writeBlocked, fatalError }, runtime: runtimeBlock(),
     } }
   }
   function getPublicState() {
     try { syncNativeEntities(); mirrorEntities() } catch (e) { warn('entity snapshot failed', e && e.message || String(e)) }
     try { refreshLeadWait() } catch (e) { warn('leadWait failed', e && e.message || String(e)) }
-    return { ok: true, data: Object.assign(clone(state), { profiles: clone(state.entities), runtime: runtimeBlock(), storage: { dataDir, writeBlocked, fatalError } }) }
+    return { ok: true, data: Object.assign(clone(state), { release: RELEASE, profiles: clone(state.entities), sessionDetails: buildSessionDetails(), runtime: runtimeBlock(), storage: { dataDir, writeBlocked, fatalError } }) }
   }
 
   function normalizedPreferences(input) {
@@ -3524,6 +4057,23 @@ export function apply(ctx, config = {}) {
     if (action === 'resetEntityCard') {
       if (body.scope !== 'session') throw new Error('只有会话角色卡支持重置为工作区继承');
       const id = text(body.id || body.sessionId, 160); const card = entityBase.setRoleCard(state.entities, 'session', id, { reset: true }, 'user'); save(); audit('entity-card-reset', id); refreshEntityPrompts(); return Object.assign(getPublicState(), { card })
+    }
+    if (action === 'revertEntityCard') {
+      const scope = body.scope === 'workspace' ? 'workspace' : 'session'
+      const id = text(body.id || body.sessionId || body.workspaceId, 160)
+      const out = entityBase.revertRoleCard(state.entities, scope, id, body.historyIndex, 'user')
+      save(); audit('entity-card-reverted', scope + ':' + id + ' ' + String(out.revertedTo || '')); refreshEntityPrompts()
+      return Object.assign(getPublicState(), { card: out.card, revertedTo: out.revertedTo })
+    }
+    // v1.3 统一档案视图：五类档案（人设/记忆/状态/权限视图/项目任务关系）供 Web UI 只读查看；编辑仍走 saveEntityCard / editMemory / editState。
+    if (action === 'profileView') {
+      reconcileNative(); syncNativeEntities()
+      const sid = optionalText(body.sessionId, 160) || ''
+      const rec = sid ? state.sessions[sid] : null
+      if (sid && !rec) throw new Error('会话不在编排台账中：' + sid)
+      const wsId = optionalText(body.workspaceId, 160) || (rec && rec.workspaceId) || ''
+      if ((sid && !state.entities.sessions[sid]) && !state.entities.workspaces[wsId]) throw new Error('找不到对应档案：' + (sid || wsId))
+      return { ok: true, data: { unified: clone(unifiedProfileView(rec || null, sid || null, wsId)), budget: entityBase.PROFILE_BUDGET } }
     }
     if (action === 'editMemory' || action === 'editState') {
       const scope = ['session', 'workspace', 'project', 'specialty'].includes(body.scope) ? body.scope : 'workspace'; const kind = action === 'editMemory' ? 'memory' : 'stateEntries'
@@ -3735,6 +4285,8 @@ export function apply(ctx, config = {}) {
       releaseScoped(id)
       // Only plugin-created/resumed handles are ours to dispose. Native-owned sessions
       // are merely un-scoped above and remain open with their original DSH behavior.
+      try { if (rt.abort && typeof rt.abort.abort === 'function') rt.abort.abort() } catch (e) { warn('abort failed', id, e && e.message || String(e)) }
+      try { if (rt.sendAbort && typeof rt.sendAbort.abort === 'function') rt.sendAbort.abort() } catch (e) { warn('abort failed', id, e && e.message || String(e)) }
       if (rt.ownsAgent && rt.handle) { try { const pending = rt.handle.dispose(); if (pending && typeof pending.catch === 'function') pending.catch((e) => warn('dispose failed', id, e && e.message || String(e))) } catch (e) { warn('dispose failed', id, e && e.message || String(e)) } }
     }
     runtime.clear(); save()

@@ -142,7 +142,9 @@ async function freshWorld(name) {
 const mkProject=async(world,coord,title)=>(await world.tool('orch_project',coord.id,{action:'create',title,brief:'测试项目',acceptance:'有证据'})).project
 const queueTask=async(world,coord,projectId,title,extra={})=>{
   const d=await world.tool('orch_dispatch',coord.id,{projectId,title,brief:'完成任务并交付',roleRef:'developer',...extra})
-  const worker=await until(()=>world.agents.get(d.sessionId),'worker live '+title)
+  // v1.2: members are DSH subagents materialised on first delivery. A queued task has
+  // no live agent yet, so expose a lazy handle that resolves when ack/finish touches it.
+  const worker=new Proxy({id:d.sessionId}, { get(t,p){ const ag=world.agents.get(d.sessionId); if(!ag) return t[p]; const v=ag[p]; return typeof v==='function'?v.bind(ag):v }, set(t,p,v){ const ag=world.agents.get(d.sessionId); if(ag) ag[p]=v; else t[p]=v; return true } })
   return {taskId:d.taskId,sessionId:d.sessionId,workspaceId:d.workspaceId,worker}
 }
 async function ackAssigned(world,worker,taskId){
