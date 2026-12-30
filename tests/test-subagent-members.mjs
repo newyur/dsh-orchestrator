@@ -121,55 +121,28 @@ class MockAgent {
 
 
 
-// ===================== v1.2 subagent member harness =====================
+// ===================== v1.3 ordinary non-main-workspace member harness =====================
 const P=()=>({model:{provider:'mock',model:'m1',high:'high',low:'low',defaultEffort:'high',avoid:['bad'],fallback:'only-if-unavailable'},presets:{coordinator:'standard',worker:'ptc'}})
 const txt=(m)=>m.content.filter(x=>x.type==='text').map(x=>x.text).join('')
 const inbox=(st,pred)=>st.inbox.filter(pred)
-let ctxDocs=0
-void ctxDocs
-
 function claimTask(world, child, messageId){
   const target = child.pendingStep && child.pendingStep.includes(messageId) ? 'next-step' : 'next-turn'
   world.claim(child, target, messageId)
 }
-
-function installSubagents(world){
-  const calls={activations:[],messages:[],interrupts:[]}
-  world.subagentCalls=calls
-  world.subagents={
-    startActivation: async (spec)=>{
-      calls.activations.push(spec)
-      assert.equal(spec.provider,'spawn','startActivation provider=spawn')
-      assert.ok(spec.parent && spec.parent.id,'startActivation parent agent')
-      assert.equal(spec.parentSession,undefined,'spec has no stray parentSession')
-      assert.ok(/^[a-z][a-z0-9-]{0,31}$/.test(spec.name),'startActivation name conforms to DSH naming')
-      const s=world.ensureSession(spec.childId,{preset:spec.agentPreset,model:spec.agentOptions})
-      s.header.origin='subagent'; s.header.parentSession=spec.parent.id; s.header.delegationDepth=1
-      if (spec.parent && spec.parent.session && spec.parent.session.header) { const ph=spec.parent.session.header; (ph.subagentCatalog||(ph.subagentCatalog=[])).push(spec.childId) }
-      const a=world.newAgent(s,spec.agentOptions); world.activate(a)
-      const messageId='sub-act-'+Math.random().toString(36).slice(2)
-      a.followup({id:messageId,content:spec.prompt})
-      return {messageId, dispose: async()=>world.offline(spec.childId), result:Promise.resolve()}
-    },
-    sendMessage: async (parent, childId, content, opts)=>{
-      let child=world.agents.get(childId); if(!child && world.sessions.has(childId)){ child=world.newAgent(world.sessions.get(childId)); world.activate(child); calls.restores=(calls.restores||0)+1 } assert.ok(child,'sendMessage child live or persisted: '+childId)
-      calls.messages.push({parentId:parent.id, childId, content, opts, permission: child.session.permission || null})
-      const messageId='sub-msg-'+Math.random().toString(36).slice(2)
-      const message={id:messageId,content}
-      if(child.status==='running') child.steer(message); else child.followup(message)
-      return messageId
-    },
-    interrupt: (childId, cause)=>{ calls.interrupts.push({childId,cause}); const c=world.agents.get(childId); if(c && c.status==='running') c.completeTurn('', {interrupted:true}) },
+function trapSubagentService(world){
+  const calls={activations:0,messages:0}
+  const trap={
+    startActivation: async()=>{ calls.activations++; throw new Error('startActivation must not be called') },
+    sendMessage: async()=>{ calls.messages++; throw new Error('subagent sendMessage must not be called') },
+    interrupt: ()=>{},
   }
-  world.services.subagents=world.subagents
-  world.ctx.subagents=world.subagents
+  world.services.subagents=trap; world.ctx.subagents=trap
   return calls
 }
-
-async function freshSubWorld(name){
+async function freshWorld(name){
   const instanceDir=path.join(base,name); fs.mkdirSync(instanceDir,{recursive:true})
   const dataDir=path.join(instanceDir,'data')
-  const world=new World(); const calls=installSubagents(world)
+  const world=new World(); const calls=trapSubagentService(world)
   const main=world.createWorkspace(path.join(instanceDir,'main'),name+'主区')
   world.load(dataDir)
   await until(()=>world.registeredTools.has('orch_inspect'),name+' loaded')
@@ -182,104 +155,76 @@ async function freshSubWorld(name){
 }
 
 async function main(){
-  const {world,coord,calls}=await freshSubWorld('sub1')
-  const p=(await world.tool('orch_project',coord.id,{action:'create',title:'子会话项目',brief:'验证新成员',acceptance:'有证据'})).project
-  const d=await world.tool('orch_dispatch',coord.id,{projectId:p.id,title:'子会话首任务',brief:'最小修复',roleRef:'developer'})
-  const child=await until(()=>world.agents.get(d.sessionId),'subagent child materialised')
-  equal(calls.activations.length,1,'one startActivation for new member')
-  await until(()=>calls.messages.length===1,'first task sent via sendMessage after permission ready')
-  ok(txt({content:calls.activations[0].prompt}).includes('成员初始化占位'),'activation prompt is non-task bootstrap')
-  ok(!txt({content:calls.activations[0].prompt}).includes('子会话首任务'),'activation prompt carries no task text')
-  equal(calls.messages[0].permission,'full','first task sent only after full permission verified')
-  equal(child.session.header.origin,'subagent','child header origin=subagent')
-  equal(child.session.header.parentSession,coord.id,'child parentSession=coordinator')
-  equal(child.session.header.delegationDepth,1,'child delegationDepth=1')
-  ok(child.session.header.origin!=='main','child is not top-level')
-  ok(Array.isArray(coord.session.header.subagentCatalog)&&coord.session.header.subagentCatalog.includes(d.sessionId),'parent subagentCatalog lists member')
-  const st0=await world.state()
-  ok(st0.sessions[d.sessionId].subagent===true,'session rec marked subagent')
-  ok(!world.workspaces.get(st0.sessions[d.sessionId].workspaceId).sessionIds.includes(d.sessionId),'role workspace sessionIds excludes child')
-  ok(Array.isArray(child.followups)&&child.followups.length>=1,'bootstrap delivered to child')
-  ok(txt(child.followups[0]).includes('成员初始化占位')&&!txt(child.followups[0]).includes('子会话首任务'),'first prompt is placeholder')
-  const firstAll=[...child.followups,...(child.steerCalls||[])]
-  ok(firstAll.filter(f=>txt(f).includes('子会话首任务')).length===1,'real first task arrives after bootstrap')
+  const {world,main,coord,calls}=await freshWorld('sub1')
+  const p=(await world.tool('orch_project',coord.id,{action:'create',title:'非主子会话项目',brief:'验证普通会话成员',acceptance:'有证据'})).project
+  const d=await world.tool('orch_dispatch',coord.id,{projectId:p.id,title:'普通子会话首任务',brief:'最小修复',roleRef:'developer'})
+  const child=await until(()=>world.agents.get(d.sessionId),'ordinary member session created')
   const assigned=await until(async()=>{const s=await world.state();return inbox(s,m=>m.taskId===d.taskId&&m.kind==='assigned'&&m.messageId)[0]},'first assigned delivered')
-  equal(assigned.mode,'activation','first message mode activation')
+  equal(calls.activations,0,'no subagent startActivation for new member')
+  equal(calls.messages,0,'no subagent sendMessage for new member')
+  equal(child.session.header.origin,undefined,'ordinary session header has no origin=subagent')
+  equal(child.session.header.parentSession,undefined,'ordinary session header has no subagent parentSession')
+  equal(child.session.header.delegationDepth,undefined,'ordinary session header has no delegationDepth')
+  equal(coord.session.header.subagentCatalog,undefined,'coordinator has no subagentCatalog')
+  const st0=await world.state(); const rec0=st0.sessions[d.sessionId]
+  equal(rec0.subagent,undefined,'session rec is not subagent')
+  equal(rec0.sessionKind,'workspace-child','session rec marked workspace-child')
+  equal(rec0.parentSessionId,coord.id,'ledger parentSessionId is coordinator')
+  ok(rec0.workspaceId!==main.id,'member is in a non-main workspace')
+  const roleWs=world.workspaces.get(rec0.workspaceId); assert.ok(roleWs,'role workspace exists')
+  ok(roleWs.sessionIds.includes(d.sessionId),'role workspace sessionIds includes member')
+  ok(!main.sessionIds.includes(d.sessionId),'main workspace sessionIds excludes member')
+  equal(child.session.permission,'full','first task delivered only after full permission verified')
+  equal(child.followups.filter(f=>txt(f).includes('普通子会话首任务')).length,1,'first task delivered exactly once')
   claimTask(world,child,assigned.messageId)
   await until(async()=>{const s=await world.state();return s.tasks[d.taskId].status==='running'},'first task running')
   await world.tool('orch_report',child.id,{kind:'result',message:'首任务完成',artifacts:['artifact.txt'],verification:'自检',risks:'无'})
   child.completeTurn('完成')
   await until(async()=>{const s=await world.state();return s.tasks[d.taskId].status==='submitted'&&s.tasks[d.taskId].sealedAt},'first task sealed')
-  const wsDisk=st0.workspaces[st0.sessions[d.sessionId].workspaceId].diskPath
+  const wsDisk=st0.workspaces[rec0.workspaceId].diskPath
   fs.mkdirSync(wsDisk,{recursive:true}); fs.writeFileSync(path.join(wsDisk,'artifact.txt'),'ok')
   await world.tool('orch_manage',coord.id,{action:'accept',taskId:d.taskId})
   equal((await world.state()).tasks[d.taskId].status,'completed','first task accepted')
 
-  // Second task reuses the same resident member; subsequent delivery uses subagents.sendMessage.
-  const d2=await world.tool('orch_dispatch',coord.id,{projectId:p.id,title:'子会话续任务',brief:'继续消息',roleRef:'developer'})
-  equal(d2.sessionId,d.sessionId,'second task reused child session')
-  await until(()=>calls.messages.length===2,'sendMessage used for follow-up task')
-  equal(calls.activations.length,1,'no second startActivation on reuse')
-  equal(calls.messages[1].childId,d.sessionId,'sendMessage targets child session')
-  const child2=world.agents.get(d.sessionId)
-  equal(child2.session.header.origin,'subagent','child still subagent after reuse')
-  ok(child2.followups.length>=2,'follow-up delivered to idle child')
-  ok(calls.messages[1].content[0].text.includes('子会话续任务'),'follow-up text carries task')
+  const d2=await world.tool('orch_dispatch',coord.id,{projectId:p.id,title:'普通子会话续任务',brief:'继续消息',roleRef:'developer'})
+  equal(d2.sessionId,d.sessionId,'second task reused the same ordinary member session')
+  await until(()=>[...child.followups,...(child.steerCalls||[])].some(f=>txt(f).includes('普通子会话续任务')),'follow-up delivered to same member')
+  equal(calls.activations,0,'reuse did not start subagent')
+  ok((await world.state()).sessions[d.sessionId].workspaceId===rec0.workspaceId,'reuse stays in role workspace')
   const assigned2=await until(async()=>{const s=await world.state();return inbox(s,m=>m.taskId===d2.taskId&&m.kind==='assigned'&&m.messageId)[0]},'second assigned delivered')
-  claimTask(world,child2,assigned2.messageId)
+  claimTask(world,child,assigned2.messageId)
   await until(async()=>{const s=await world.state();return s.tasks[d2.taskId].status==='running'},'second task running')
-  await world.tool('orch_report',child2.id,{kind:'error',message:'模拟失败'})
-  await until(async()=>{const s=await world.state();return s.tasks[d2.taskId].status==='failed'},'second task failed')
-  child2.completeTurn('失败结束')
-  const r=await world.tool('orch_manage',coord.id,{action:'retry',taskId:d2.taskId,confirm:true})
-  ok(['queued','waiting'].includes(r.status),'retry requeued')
-  await until(()=>calls.messages.length===3,'retry resumes through subagents.sendMessage')
-  await until(async()=>{const s=await world.state();return s.tasks[d2.taskId].status==='running'},'retried task running')
-  ok(calls.activations.length===1,'retry did not spawn another member')
-  const runningMsg=await until(async()=>{const s=await world.state();return inbox(s,m=>m.taskId===d2.taskId&&m.kind==='assigned'&&m.messageId&&m.id!==assigned2.id)[0]},'retry assigned delivered')
-  claimTask(world,child2,runningMsg.messageId)
-  await world.tool('orch_manage',coord.id,{action:'message',sessionId:d.sessionId,message:'补充要求：保持子会话'})
-  await until(()=>calls.messages.length===4,'running child receives steer through sendMessage')
-  const steerMsg=await until(async()=>{const s=await world.state();return inbox(s,m=>m.toSessionId===d.sessionId&&String(m.text).includes('补充要求')&&m.mode)[0]},'steer inbox mode recorded')
-  equal(steerMsg.mode,'steer','instruction to running child uses steer mode')
-  ok(calls.messages[3].content[0].text.includes('下一步补充'),'steer header marks next-step supplement')
-  ok(Array.isArray(child2.steerCalls)&&child2.steerCalls.length>=1,'running child steered')
+  await world.tool('orch_manage',coord.id,{action:'message',sessionId:d.sessionId,message:'补充要求：保持普通子会话'})
+  await until(()=>[...(child.steerCalls||[]),...child.followups].some(f=>txt(f).includes('补充要求：保持普通子会话')),'running member receives ordinary steer')
+  equal(calls.messages,0,'ordinary member never uses subagent sendMessage')
   world.unload()
 
-  // Permission failure after bootstrap must not mark activated, must not send task,
-  // and a retry must reuse the same child without duplicating any executed task.
-  const {world:w2,coord:c2,calls:calls2}=await freshSubWorld('subperm')
+  // Permission failure on an ordinary session: no task text delivered, retry uses same session once.
+  const {world:w2,coord:c2,calls:calls2}=await freshWorld('subperm')
   const p2=(await w2.tool('orch_project',c2.id,{action:'create',title:'权限失败项目',brief:'验证不越权',acceptance:'有证据'})).project
   await w2.action('updateProject',{projectId:p2.id,project:{accessMode:'workspace'}})
   const origSet=w2.permissionPresets.set; let failSet=true
   w2.permissionPresets.set=(session,name)=>{ if(failSet) throw new Error('permission-set-failed: inject'); return origSet(session,name) }
   const d3=await w2.tool('orch_dispatch',c2.id,{projectId:p2.id,title:'权限失败重试任务',brief:'权限就绪前不得执行',roleRef:'developer'})
   await until(async()=>{const s=await w2.state();return s.tasks[d3.taskId].status==='blocked'},'permission failure blocks task')
-  equal(calls2.activations.length,1,'one bootstrap activation on permission failure')
-  equal(calls2.messages.length,0,'no real task sent before permission verified')
-  const boot=calls2.activations[0]
-  ok(txt({content:boot.prompt}).includes('成员初始化占位')&&!txt({content:boot.prompt}).includes('权限失败重试任务'),'permission-failed activation has only non-task placeholder')
-  const child3=w2.agents.get(d3.sessionId); assert.ok(child3,'child exists after failed permission')
+  const child3=w2.agents.get(d3.sessionId); assert.ok(child3,'ordinary member session exists after permission failure')
+  equal(calls2.activations,0,'permission failure has no subagent activation')
   equal(child3.session.permission,undefined,'permission remained unset after failure')
   const stB=await w2.state()
-  equal(stB.sessions[d3.sessionId].subagentActivated,false,'permission failure does not mark activated')
   equal(inbox(stB,m=>m.taskId===d3.taskId&&m.kind==='assigned').length,0,'permission failure writes no assigned inbox')
-  for(const f of child3.followups) ok(!txt(f).includes('权限失败重试任务'),'no task text reached child before permission')
+  for(const f of child3.followups) ok(!txt(f).includes('权限失败重试任务'),'no task text reached member before permission')
   failSet=false
   await w2.tool('orch_manage',c2.id,{action:'retry',taskId:d3.taskId,confirm:true})
-  await until(()=>calls2.messages.length===1,'retry sends real task after permission ready')
-  equal(calls2.activations.length,1,'retry reuses existing child, no second activation')
-  equal(calls2.messages[0].permission,'workspace','first task sent only after workspace permission verified')
-  ok(calls2.messages[0].content[0].text.includes('权限失败重试任务'),'sendMessage carries real task after retry')
   await until(async()=>{const s=await w2.state();return s.tasks[d3.taskId].status==='running'},'retried task running')
   const child3b=w2.agents.get(d3.sessionId)
   const retryAll=[...child3b.followups,...(child3b.steerCalls||[])]
-  equal(retryAll.filter(f=>txt(f).includes('权限失败重试任务')).length,1,'task body delivered exactly once')
+  equal(child3b.session.permission,'workspace','retry task delivered after workspace permission verified')
+  equal(retryAll.filter(f=>txt(f).includes('权限失败重试任务')).length,1,'task body delivered exactly once after retry')
+  equal(calls2.activations,0,'retry did not create subagent')
   w2.unload()
 
-  // MF1: permission failure -> plugin reload (runtime cleared, child offline) -> retry
-  // must recover persisted child via sendMessage without a second startActivation.
-  const cold=await freshSubWorld('subcold')
+  // Cold reload: ordinary member resumes via agents.resume after plugin reload, no subagent path.
+  const cold=await freshWorld('subcold')
   const {world:w3,coord:c3,calls:calls3,dataDir:dir3}=cold
   const p3=(await w3.tool('orch_project',c3.id,{action:'create',title:'冷态重载项目',brief:'验证冷恢复',acceptance:'有证据'})).project
   await w3.action('updateProject',{projectId:p3.id,project:{accessMode:'workspace'}})
@@ -288,78 +233,39 @@ async function main(){
   const d4=await w3.tool('orch_dispatch',c3.id,{projectId:p3.id,title:'冷态重载权限任务',brief:'重载后只恢复不重建',roleRef:'developer'})
   await until(async()=>{const s=await w3.state();return s.tasks[d4.taskId].status==='blocked'},'cold permission failure blocks task')
   const cid4=d4.sessionId
-  equal(calls3.activations.length,1,'cold scenario one activation before reload')
   w3.unload()
   await w3.loadAt(dir3)
   await until(()=>w3.registeredTools.has('orch_inspect'),'cold reload tools loaded')
-  await until(()=>!w3.agents.get(cid4),'child disposed/offline after unload')
+  await until(()=>!w3.agents.get(cid4),'ordinary member disposed/offline after unload')
   fail3=false
   await w3.tool('orch_manage',c3.id,{action:'retry',taskId:d4.taskId,confirm:true})
-  await until(()=>calls3.messages.some(m=>txt({content:m.content}).includes('冷态重载权限任务')),'cold retry sends real task via recovery')
-  equal(calls3.activations.length,1,'cold retry did not call startActivation again')
-  ok(calls3.restores>=1,'cold retry restored persisted child through sendMessage')
   await until(async()=>{const s=await w3.state();return s.tasks[d4.taskId].status==='running'},'cold retried task running')
-  const stC=await w3.state()
-  equal(stC.sessions[cid4].subagentActivated,true,'cold retry marks activated true')
-  const coldChild=w3.agents.get(cid4)
+  const coldChild=w3.agents.get(cid4); assert.ok(coldChild,'cold member resumed as ordinary agent')
   const coldAll=[...coldChild.followups,...(coldChild.steerCalls||[])]
-  equal(coldAll.filter(f=>txt(f).includes('冷态重载权限任务')).length,1,'cold retry delivers real task exactly once')
-  const coldReal=calls3.messages.filter(m=>txt({content:m.content}).includes('冷态重载权限任务'))
-  equal(coldReal.length,1,'cold retry one real sendMessage')
-  equal(coldReal[0].permission,'workspace','cold retry real task sent after workspace permission verified')
-  const warns3=[]; const origWarn=console.warn; console.warn=(...a)=>warns3.push(a.map(String).join(' '))
-  await new Promise(r=>setTimeout(r,2600))
-  console.warn=origWarn
-  const stC2=await w3.state()
-  equal(calls3.messages.filter(m=>txt({content:m.content}).includes('冷态重载权限任务')).length,1,'cold retry: no duplicate sendMessage after retry window')
-  const coldAfterChild=w3.agents.get(cid4)
-  const coldAfter=[...coldAfterChild.followups,...(coldAfterChild.steerCalls||[])]
-  equal(coldAfter.filter(f=>txt(f).includes('冷态重载权限任务')).length,1,'cold retry: child executes real task once after retry window')
-  equal(stC2.sessions[cid4].subagentActivated,true,'cold retry: still activated after retry window')
-  const coldMsg=stC2.inbox.find(m=>m.taskId===d4.taskId&&m.kind==='assigned')
-  ok(coldMsg&&coldMsg.deliveredAt&&coldMsg.messageId,'cold retry: delivery recorded after retry window')
-  equal(coldMsg.deliveryError,undefined,'cold retry: no delivery error after send')
-  equal(coldMsg.deliveryFailures,0,'cold retry: no retry failures after send')
-  ok(!warns3.some(w=>/TypeError|cannot read properties|deliverPending error/.test(w)),'cold retry: post-send cleanup throws nothing')
+  equal(coldChild.session.permission,'workspace','cold retry task delivered after permission verified')
+  equal(coldAll.filter(f=>txt(f).includes('冷态重载权限任务')).length,1,'cold retry delivers task exactly once')
+  equal(calls3.activations,0,'cold retry never uses subagent activation')
+  await new Promise(r=>setTimeout(r,1200))
+  const coldAgain=w3.agents.get(cid4)
+  equal([...coldAgain.followups,...(coldAgain.steerCalls||[])].filter(f=>txt(f).includes('冷态重载权限任务')).length,1,'no duplicate task after retry window')
   w3.unload()
 
-  // MF1 fallback: startActivation reports DUPLICATE_CHILD for an already persisted childId
-  // must fall back to recovery and deliver the real task once, not repeat activation.
-  const dup=await freshSubWorld('subdup')
-  const {world:w4,coord:c4,calls:calls4}=dup
-  const p4=(await w4.tool('orch_project',c4.id,{action:'create',title:'重复子会话项目',brief:'验证回退',acceptance:'有证据'})).project
-  let dupOnce=true
-  w4.subagents.startActivation=async(spec)=>{
-    if(!dupOnce) throw new Error('unexpected second startActivation')
-    dupOnce=false; calls4.activations.push(spec)
-    const s=w4.ensureSession(spec.childId,{preset:spec.agentPreset,model:spec.agentOptions})
-    s.header.origin='subagent'; s.header.parentSession=spec.parent.id; s.header.delegationDepth=1
-    throw new Error('subagent "'+spec.childId+'" already exists (DUPLICATE_CHILD)')
-  }
-  const d5=await w4.tool('orch_dispatch',c4.id,{projectId:p4.id,title:'重复子会话恢复任务',brief:'回退恢复',roleRef:'developer'})
-  await until(()=>calls4.messages.some(m=>txt({content:m.content}).includes('重复子会话恢复任务')),'DUPLICATE_CHILD fallback sends real task')
-  equal(calls4.activations.length,1,'DUPLICATE_CHILD fallback does not retry startActivation')
-  equal(calls4.messages.filter(m=>txt({content:m.content}).includes('重复子会话恢复任务')).length,1,'DUPLICATE_CHILD fallback real task exactly once')
-  await until(async()=>{const s=await w4.state();return s.tasks[d5.taskId].status==='running'},'DUPLICATE_CHILD fallback task running')
-  const stD=await w4.state()
-  equal(stD.sessions[d5.sessionId].subagentActivated,true,'DUPLICATE_CHILD fallback marks activated true')
-  const dupChild=w4.agents.get(d5.sessionId)
-  const dupAll=[...dupChild.followups,...(dupChild.steerCalls||[])]
-  equal(dupAll.filter(f=>txt(f).includes('重复子会话恢复任务')).length,1,'DUPLICATE_CHILD fallback child executes real task once')
-  const warns4=[]; const origWarn4=console.warn; console.warn=(...a)=>warns4.push(a.map(String).join(' '))
-  await new Promise(r=>setTimeout(r,2600))
-  console.warn=origWarn4
-  const stD2=await w4.state()
-  equal(calls4.messages.filter(m=>txt({content:m.content}).includes('重复子会话恢复任务')).length,1,'DUPLICATE_CHILD fallback: no duplicate sendMessage after retry window')
-  const dupAfterChild=w4.agents.get(d5.sessionId)
-  const dupAfter=[...dupAfterChild.followups,...(dupAfterChild.steerCalls||[])]
-  equal(dupAfter.filter(f=>txt(f).includes('重复子会话恢复任务')).length,1,'DUPLICATE_CHILD fallback: child executes task once after retry window')
-  equal(stD2.sessions[d5.sessionId].subagentActivated,true,'DUPLICATE_CHILD fallback: still activated after retry window')
-  const dupMsg=stD2.inbox.find(m=>m.taskId===d5.taskId&&m.kind==='assigned')
-  ok(dupMsg&&dupMsg.deliveredAt&&dupMsg.messageId,'DUPLICATE_CHILD fallback: delivery recorded after retry window')
-  equal(dupMsg.deliveryError,undefined,'DUPLICATE_CHILD fallback: no delivery error after send')
-  equal(dupMsg.deliveryFailures,0,'DUPLICATE_CHILD fallback: no retry failures after send')
-  ok(!warns4.some(w=>/TypeError|cannot read properties|deliverPending error/.test(w)),'DUPLICATE_CHILD fallback: post-send cleanup throws nothing')
+  // Dynamic duty: workspaceMode=new creates a real non-main duty workspace; default uses a non-main role workspace.
+  const dyn=await freshWorld('subdyn')
+  const {world:w4,main:main4,coord:c4}=dyn
+  const p4=(await w4.tool('orch_project',c4.id,{action:'create',title:'动态职责项目',brief:'验证非主工作区',acceptance:'有证据'})).project
+  const dd=await w4.tool('orch_dispatch',c4.id,{projectId:p4.id,title:'动态新工作区任务',brief:'x',duty:{title:'调研职责',description:'验证工作区'},memberMode:'new',workspaceMode:'new'})
+  ok(dd.workspaceId!==main4.id,'dynamic new member workspace is not main')
+  const dws=(await w4.state()).workspaces[dd.workspaceId]
+  equal(dws.kind,'duty','dynamic duty workspace kind')
+  ok(dws.diskPath && fs.existsSync(dws.diskPath),'dynamic duty workspace has disk path')
+  ok(!main4.sessionIds.includes(dd.sessionId),'dynamic new member not in main workspace')
+  ok(w4.workspaces.get(dd.workspaceId).sessionIds.includes(dd.sessionId),'dynamic new member attached to duty workspace')
+  const dd2=await w4.tool('orch_dispatch',c4.id,{projectId:p4.id,title:'动态默认工作区任务',brief:'x',duty:{title:'执行职责',description:'验证'},memberMode:'new'})
+  ok(dd2.workspaceId!==main4.id,'dynamic default member workspace is not main')
+  ok(!main4.sessionIds.includes(dd2.sessionId),'dynamic default member not in main workspace')
+  const dws2=(await w4.state()).workspaces[dd2.workspaceId]
+  equal(dws2.kind,'role','dynamic default uses non-main role workspace')
   w4.unload()
 
   console.log('test-subagent-members all passed, assertions: '+passed)

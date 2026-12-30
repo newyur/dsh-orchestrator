@@ -280,7 +280,7 @@ const entityBase = await import('../entity-base.js')
   // 新建成员（current 工作区）
   const t1 = await dynDispatch(world, coord, proj.id, '需求调研', { dutyId, memberMode: 'new', workspaceMode: 'current' })
   ok(t1.seatCreated === true && t1.dutyTitle === 'IT需求' && t1.dutyVersion === 3 && t1.assignee === 'IT需求', 'dynamic new member created with duty title')
-  equal(t1.workspaceId, main.id, 'workspaceMode current reuses the lead workspace')
+  ok(t1.workspaceId !== main.id, 'member is bound to a non-main role workspace')
   const st1 = await world.state()
   const m1 = st1.sessions[t1.sessionId]
   ok(m1 && m1.kind === 'worker' && m1.dutyId === dutyId && m1.dutyTitle === 'IT需求' && m1.ownerLeadId === coord.id, 'member session records duty + owner')
@@ -311,9 +311,8 @@ const entityBase = await import('../entity-base.js')
   // 逻辑归属
   const t4 = await dynDispatch(world, coord, proj.id, '逻辑归属任务', { dutyId, memberMode: 'new', workspaceMode: 'logical' })
   const st4 = await world.state()
-  equal(t4.workspaceId, main.id, 'workspaceMode logical keeps lead workspace')
-  ok(st4.sessions[t4.sessionId].logicalOnly === true, 'logical-only member marked')
-  ok(st4.workspaces[t4.workspaceId] && st4.workspaces[t4.workspaceId].id === main.id, 'no physical move of workspace')
+  ok(t4.workspaceId !== main.id, 'member is bound to a non-main role workspace')
+  ok(st4.sessions[t4.sessionId] && !st4.sessions[t4.sessionId].subagent, 'member is an ordinary workspace session')
 
   // 自动定义职责（直接传 duty 字符串）+ 旧成员会话复用并改职责留史
   const legacy = await queueTask(world, coord, proj.id, '旧路径任务', { roleRef: 'developer' })
@@ -338,11 +337,13 @@ const entityBase = await import('../entity-base.js')
 
   // 回归：workspaceMode=current 的动态成员，交付产物必须正常封存为本地文件并可只读核对（不能退化为 nonlocal）
   {
+    await world.action('updateConfig',{maxParallel:8,maxRetries:2,inactivityTimeoutMs:600000,deliveryRetryMs:1000})
     const tArt = await dynDispatch(world, coord, proj.id, '产物封存回归', { duty: '产物核对', memberMode: 'new', workspaceMode: 'current' })
-    equal(tArt.workspaceId, main.id, 'artifact regression: current workspace member')
+    ok(tArt.workspaceId !== main.id, 'artifact regression: member in role workspace')
     await ackAssigned(world, tArt.worker, tArt.taskId)
-    fs.mkdirSync(main.path, { recursive: true })
-    fs.writeFileSync(path.join(main.path, 'artifact.txt'), 'dyn-artifact-' + tArt.taskId)
+    const tArtWs = (await world.state()).workspaces[tArt.workspaceId]
+    fs.mkdirSync(tArtWs.diskPath, { recursive: true })
+    fs.writeFileSync(path.join(tArtWs.diskPath, 'artifact.txt'), 'dyn-artifact-' + tArt.taskId)
     await finishTask(world, coord, tArt.worker, tArt.taskId, '完成并交付产物', { artifacts: ['artifact.txt'] })
     const stA = await world.state()
     const man = stA.tasks[tArt.taskId].artifactManifest
@@ -356,6 +357,41 @@ const entityBase = await import('../entity-base.js')
     const manAct = await world.tool('orch_inspect', coord.id, { taskId: tArt.taskId, action: 'manifest' })
     ok(manAct && manAct.compare === 'same' && Array.isArray(manAct.notChecked) && manAct.notChecked.length === 0, 'artifact regression: manifest compare same, nothing nonlocal')
     ok(stA.tasks[tArt.taskId].status === 'submitted', 'artifact regression: task submitted after result')
+    await world.action('updateConfig',{maxParallel:4,maxRetries:2,inactivityTimeoutMs:600000,deliveryRetryMs:1000})
+  }
+
+  // 回归（T26）：workspace-child 成员把产物写在成员工作区根之外（项目主仓库）时不得封存为有效文件；
+  // 复制到成员工作区根后用该根下绝对路径交付，封存与只读核对必须通过。
+  {
+    await world.action('updateConfig',{maxParallel:10,maxRetries:2,inactivityTimeoutMs:600000,deliveryRetryMs:1000})
+    const repoReport = path.join(main.path, 'project-repo-report.md')
+    fs.writeFileSync(repoReport, 'member-outside-' + Date.now())
+    const tOut = await dynDispatch(world, coord, proj.id, '产物根外诊断', { duty: '产物核对', memberMode: 'new', workspaceMode: 'current' })
+    await ackAssigned(world, tOut.worker, tOut.taskId)
+    await finishTask(world, coord, tOut.worker, tOut.taskId, '根外交付', { artifacts: [repoReport] })
+    const stO = await world.state()
+    const eO = stO.tasks[tOut.taskId].artifactManifest.entries[0]
+    equal(eO.kind, 'outside', 'workspace-child artifact outside member workspace is not sealed')
+    equal(eO.exists, false, 'outside artifact marked absent')
+    ok(/复制|工作区根/.test(String(eO.note || '')), 'outside artifact note tells member to copy into workspace root')
+    const pkt = inbox(stO, (m) => m.taskId === tOut.taskId && m.kind === 'result').at(-1)
+    ok(pkt && /未封存/.test(pkt.text) && /工作区外/.test(pkt.text), 'delivery packet labels outside artifact as not sealed')
+    await world.tool('orch_manage', coord.id, { action: 'accept', taskId: tOut.taskId })
+    const tIn = await dynDispatch(world, coord, proj.id, '产物根内交付', { duty: '产物核对', memberMode: 'new', workspaceMode: 'current' })
+    await ackAssigned(world, tIn.worker, tIn.taskId)
+    const inWs = (await world.state()).workspaces[tIn.workspaceId]
+    fs.mkdirSync(inWs.diskPath, { recursive: true })
+    const inPath = path.join(inWs.diskPath, 'project-repo-report.md')
+    fs.copyFileSync(repoReport, inPath)
+    await finishTask(world, coord, tIn.worker, tIn.taskId, '根内绝对路径交付', { artifacts: [inPath] })
+    const stI = await world.state()
+    const eI = stI.tasks[tIn.taskId].artifactManifest.entries[0]
+    equal(eI.kind, 'file', 'workspace-child artifact inside member workspace is sealed')
+    ok(eI.exists === true && eI.size > 0, 'inside artifact has size')
+    const inspI = await world.tool('orch_inspect', coord.id, { taskId: tIn.taskId, action: 'read', artifact: inPath })
+    ok(inspI && inspI.ok && inspI.text === fs.readFileSync(repoReport, 'utf8'), 'inside absolute artifact is readable')
+    await world.tool('orch_manage', coord.id, { action: 'accept', taskId: tIn.taskId })
+    await world.action('updateConfig',{maxParallel:4,maxRetries:2,inactivityTimeoutMs:600000,deliveryRetryMs:1000})
   }
 
   // 跨负责会话隔离
@@ -447,10 +483,11 @@ const entityBase = await import('../entity-base.js')
     const dtR = await wR.tool('orch_team', cR.id, { action: 'define', title: '产物核对', description: '交付核对' })
     const projR = await mkProject(wR, cR, '真实映射项目')
     const tR = await dynDispatch(wR, cR, projR.id, '真实映射产物', { dutyId: dtR.duty.id, memberMode: 'new', workspaceMode: 'current' })
-    equal(tR.workspaceId, mainR.id, 'artroot: current workspace member bound to main workspace')
+    ok(tR.workspaceId !== mainR.id, 'artroot: member bound to role workspace')
     await ackAssigned(wR, tR.worker, tR.taskId)
-    fs.mkdirSync(mainR.path, { recursive: true })
-    fs.writeFileSync(path.join(mainR.path, 'artifact.txt'), 'artroot-' + tR.taskId)
+    const tRws = (await wR.state()).workspaces[tR.workspaceId]
+    fs.mkdirSync(tRws.diskPath, { recursive: true })
+    fs.writeFileSync(path.join(tRws.diskPath, 'artifact.txt'), 'artroot-' + tR.taskId)
     await finishTask(wR, cR, tR.worker, tR.taskId, '完成', { artifacts: ['artifact.txt'] })
     const stR2 = await wR.state()
     const manR = stR2.tasks[tR.taskId].artifactManifest

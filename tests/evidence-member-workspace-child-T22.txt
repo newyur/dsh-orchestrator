@@ -1,0 +1,42 @@
+T22 成员改为非主工作区普通子会话（替换子智能体机制）
+时间：2026-12-30
+范围：只改 E:\\dshworkspacefor3\\dsh-use\\dsh-orchestrator\\index.js 与 tests；未重载/未重启 DSH，未新建真实成员。
+
+一、核心改动（index.js，行号为实施后）
+- 1593 deliverPending：新成员走普通 Agent followup/steer；投递意图先保存，收尾 watchAgent 单独 try/catch，投递成功后不因收尾异常重发；历史 rec.subagent 消息取消并提示不迁移。
+- 2086 ensureRoleWorkspace：按角色创建/复用非主工作区（executor/developer/researcher/reviewer/动态 duty）。
+- 2184 createDutyWorkspace：动态职责非主工作区（kind=duty, parentWorkspaceId=main, dutyId）。
+- 2197 dispatchDynamicTeam：新成员默认非主区（workspaceMode new=duty区，其他=角色区）；不设 logicalOnly；历史 subagent 成员不复用、不新建子智能体。
+- 2337 createWorkerSession：改用 ctx.agents.create 创建普通 DSH 会话，attach 到非主工作区，sessionKind='workspace-child'；不写 origin=subagent/delegationDepth，不触碰 subagentCatalog；主工作区直接拒绝。
+- 1722 startTask：权限设置并回读成功后才 enqueue 真实 assigned 消息；权限失败只 blocked 不投真实任务；历史 rec.subagent 显式阻断。
+- 文件内 subagents/startSubagentActivation/SUBAGENT_BOOTSTRAP_TEXT 引用为 0（grep 无结果）。
+
+二、测试改动
+- tests/test-subagent-members.mjs：重写为普通会话契约测试（mock 中 subagents.startActivation/sendMessage 调用次数=0；header 无 origin=subagent/parentSession/delegationDepth；非主工作区 sessionIds 含成员、主工作区不含；权限失败不投真实任务、重试不重复执行；冷重载恢复投递一次）。
+- tests/test-v03-integration.mjs：角色工作区断言改为 sessionIds 含成员。
+- tests/test-v13.mjs：workspaceMode current/logical 预期改为非主角色区；产物封存回归改写到成员所在工作区 diskPath；artroot 同步；产物回归段并发名额临时调到 8（避免测试自身 4 个运行中任务占满并发）。
+
+三、实际命令与结果
+$ node --check index.js
+(通过，exit 0)
+$ grep -n "subagents" index.js | head
+(无结果)
+$ node tests/test-subagent-members.mjs
+test-subagent-members all passed, assertions: 123
+$ node tests/test-v03-integration.mjs
+v0.3 integration OK — 368 assertions (delivery, governance, lifecycle, persistence)
+$ node tests/test-v13.mjs
+test-v13 all passed, assertions: 495
+$ node scripts/run-tests.mjs
+dsh-orchestrator test runner: 30 file(s), node v24.18.0
+...
+tests: 30, passed: 30, failed: 0
+（test-subagent-members PASS 2007ms；v03 PASS 2198ms；v13 PASS 5368ms）
+
+四、旧成员处置
+- 不迁移、不删除既有顶层 subagent 成员；台账与只读展示保留。
+- 新派工/reuse 命中历史 subagent 成员：dispatch 报错提示重建普通成员；startTask 阻断并提示为职责新建普通成员会话；不会再次调用任何子智能体 API。
+
+五、未覆盖/残余风险
+- 未在 3081 真实宿主重载验证原生 UI 不再显示“子智能体”，由后续重载验证任务执行。
+- 非主工作区目录位于 main.path/.orchestrator 下（DSH registry 独立 workspace ID，主工作区 sessionIds 不含成员）；真实 DSH 工作区侧栏表现待重载后确认。

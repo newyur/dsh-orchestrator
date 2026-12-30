@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import * as entityBase from './entity-base.js'
 
 export const name = 'dsh-orchestrator'
-export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'sessionTitle', 'systemPrompt', 'llm', 'subagents']
+export const inject = ['webServer', 'agents', 'tools', 'workspaceRegistry', 'sessionTitle', 'systemPrompt', 'llm']
 
 const LOG = '[dsh-orchestrator]'
 const RELEASE = '1.3.0'
@@ -1605,70 +1605,7 @@ export function apply(ctx, config = {}) {
           const task = msg.taskId ? state.tasks[msg.taskId] : null;
           if (task && task.status === 'cancelled' && msg.kind !== 'cancelled') { msg.cancelledAt = now(); msg.cancelReason = '任务已取消'; save(); continue }
           if (targetRec.subagent) {
-            const label0 = INBOX_LABEL[msg.kind] || msg.kind;
-            const liveBefore = ctx.agents.get(targetRec.id);
-            const steerNow = !!task && (msg.kind === 'instruction' || msg.kind === 'user') && ['worker', 'lead'].includes(targetRec.kind) && liveBefore && liveBefore.status === 'running';
-            const dmText = (steerNow ? `【下一步补充 · ${label0} · 不必等当前任务结束】` : `【${label0}】`) + '\n' + msg.text;
-            const taskRef = task || { id: msg.taskId };
-            try {
-              if (!targetRec.subagentActivated) {
-                // First task: materialise the DSH child session with origin=subagent,
-                // parentSession=coordinator, delegationDepth=1 via startActivation.
-                msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sendingAt = msg.sentAt; msg.deliveryError = undefined; msg.retryAfter = null; save();
-                const { act, agent: childAgent } = await startSubagentActivation(targetRec, task, dmText);
-                const id = (act && act.messageId) || targetRec.subagentMessageId || randomUUID();
-                // The first task has already been sent. Record delivery before any best-effort mirror/watch work.
-                msg.messageId = id; msg.mode = 'activation'; msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; msg.deliveryFailures = 0; progressed = true; save();
-                try { addTaskMessage(targetRec, taskRef, dmText, id) } catch (e) { warn('task mirror after subagent first task failed', targetRec.id, e && e.message || String(e)) }
-                try { if (childAgent) watchAgent(msg.toSessionId, childAgent) } catch (e) { warn('watch after subagent first task failed', e && e.message || String(e)) }
-              } else {
-                // Later messages go through DSH's subagent message channel, which wakes an
-                // idle child and steers a running one. Never resume a child via agents.resume.
-                const sub = subagentService();
-                const localId = randomUUID();
-                msg.messageId = localId; msg.mode = steerNow ? 'steer' : 'followup'; msg.transport = 'subagent'; msg.attempts = (msg.attempts || 0) + 1; msg.sentAt = now(); msg.sendingAt = msg.sentAt; msg.deliveryError = undefined; msg.retryAfter = null; save();
-                let sentId = localId;
-                if (sub && typeof sub.sendMessage === 'function') {
-                  const parentAgent = ctx.agents.get(targetRec.parentSessionId) || await ensureLive(targetRec.parentSessionId);
-                  if (!parentAgent) throw new Error('负责会话未联机，无法向成员子会话投递消息');
-                  const ac = new AbortController();
-                  sentId = (await sub.sendMessage(parentAgent, targetRec.id, [{ type: 'text', text: dmText }], { signal: ac.signal })) || localId;
-                } else {
-                  let child = ctx.agents.get(targetRec.id);
-                  if (!child) {
-                    // Mock-only cold wake: DSH's sendMessage does this natively.
-                    if (typeof ctx.agents.resume !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法向成员子会话投递消息');
-                    const resumed = await ctx.agents.resume({ resumeSessionId: targetRec.id });
-                    child = (resumed && resumed.agent) || ctx.agents.get(targetRec.id);
-                    if (child) { if (child.session && child.session.header) { child.session.header.origin = 'subagent'; child.session.header.parentSession = targetRec.parentSessionId; child.session.header.delegationDepth = 1 } configureAgent(child, targetRec); }
-                  }
-                  if (!child) throw new Error('无法唤醒成员子会话');
-                  const payload = { id: localId, content: [{ type: 'text', text: dmText }] };
-                  if (child.status === 'running' && typeof child.steer === 'function') child.steer(payload); else if (typeof child.followup === 'function') child.followup(payload); else throw new Error('当前 Agent 不支持投递消息');
-                }
-                addTaskMessage(targetRec, taskRef, dmText, sentId); msg.messageId = sentId;
-                msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; progressed = true; save();
-                const live = ctx.agents.get(targetRec.id); if (live) { configureAgent(live, targetRec); watchAgent(targetRec.id, live); }
-              }
-            } catch (e) {
-              const emsg = e?.message || String(e);
-              if (task && /permission-|项目权限/.test(emsg)) {
-                // Fail closed before the task is recorded as assigned. The child was
-                // materialised but must not work under an unverified permission preset.
-                task.status = 'blocked'; task.blockedAt = now(); task.blocker = '项目权限设置失败，未派发：' + emsg; task.error = undefined; task.queueReason = undefined; task.updatedAt = now();
-                const mIdx = state.inbox.indexOf(msg); if (mIdx >= 0) state.inbox.splice(mIdx, 1);
-                msg.cancelledAt = now(); msg.cancelReason = '项目权限设置失败，未投递';
-                updateParentSummary(task, 'permission-blocked'); await interruptColdSubagent(targetRec); save(); audit('task-permission-failed', task.id + ' ' + emsg);
-                enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：项目权限设置失败（' + emsg + '）。请检查 DSH permissionPresets 与项目权限后，用 orch_manage(action=retry, taskId, confirm=true) 重试。');
-              } else if (targetRec.subagentActivated && targetRec.subagentMessageId) {
-                // The child already accepted the first task (messageId recorded). A cleanup error must
-                // not roll the message back into pending; reconcile it as delivered instead of resending.
-                msg.messageId = targetRec.subagentMessageId; msg.mode = 'activation'; msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; msg.deliveryFailures = 0; progressed = true; save();
-              } else {
-                const failures = Math.max(1, Number(msg.deliveryFailures) || 0) + 1; msg.deliveryFailures = failures; msg.deliveryError = emsg; msg.sendingAt = null; msg.retryAt = now(); msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); save();
-              }
-            }
-            continue;
+            msg.cancelledAt = now(); msg.cancelReason = '历史子智能体会员不迁移，请为职责新建普通成员会话'; save(); continue;
           }
           const agent = await ensureLive(msg.toSessionId); if (!agent) continue; configureAgent(agent, targetRec);
           const useSteer = !!task && (msg.kind === 'instruction' || msg.kind === 'user') && ['worker', 'lead'].includes(targetRec.kind) && agent.status === 'running' && typeof agent.steer === 'function';
@@ -1681,7 +1618,7 @@ export function apply(ctx, config = {}) {
           try {
             if (useSteer) agent.steer(dm); else if (typeof agent.followup === 'function') agent.followup(dm); else throw new Error('当前 Agent 不支持投递消息');
             msg.deliveredAt = now(); msg.sendingAt = null; msg.acknowledgedAt = null; msg.acknowledgedSeq = null; msg.droppedAt = null; msg.deliveryError = undefined; progressed = true; save();
-            watchAgent(msg.toSessionId, agent);
+            try { watchAgent(msg.toSessionId, agent); } catch (e) { warn('watch after delivery failed', msg.toSessionId, e && e.message || String(e)); }
           } catch (e) { const failures = Math.max(1, Number(msg.deliveryFailures) || 0) + 1; msg.deliveryFailures = failures; msg.deliveryError = e?.message || String(e); msg.retryAt = now(); msg.retryAfter = new Date(Date.now() + Math.min(15000, state.config.deliveryRetryMs * failures)).toISOString(); save() }
         }
         if (!progressed) break;
@@ -1690,138 +1627,9 @@ export function apply(ctx, config = {}) {
   }
 
   function tasksFor(sessionId) { return Object.values(state.tasks).filter((t) => t.sessionId === sessionId).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))) }
-  function subagentService() {
-    try { const s = (typeof ctx.get === 'function' && ctx.get('subagents')) || ctx.subagents || null; return s && typeof s.startActivation === 'function' ? s : null } catch { return null }
-  }
-  async function sessionNextSeq(sessionId) {
-    const live = ctx.agents.get(sessionId)
-    if (live && live.session && Number.isFinite(Number(live.session.seq))) return Number(live.session.seq)
-    try {
-      const data = ctx.get('sessionData')
-      if (data && typeof data.open === 'function') {
-        const snap = await data.open(sessionId, { mode: 'read' })
-        const events = await snap.readEvents()
-        let max = -1
-        for (const ev of events || []) if (Number.isFinite(Number(ev.seq)) && Number(ev.seq) > max) max = Number(ev.seq)
-        return max + 1
-      }
-    } catch { /* unreadable */ }
-    return undefined
-  }
-  const SUBAGENT_BOOTSTRAP_TEXT = '【成员初始化占位】这是创建成员子会话时的占位消息，不是任务。请只回复“已就绪”，不要调用任何工具，不要执行任何任务。'
-  async function startSubagentActivation(rec, task, promptText) {
-    const sub = subagentService()
-    const parentAgent = ctx.agents.get(rec.parentSessionId) || await ensureLive(rec.parentSessionId)
-    if (!parentAgent) throw new Error('负责会话未联机，无法创建成员子会话')
-    if (!sub) {
-      // Compatibility path for plain unit-test mocks that do not expose DSH's
-      // subagents service. It still stamps the DSH child header semantics and never
-      // attaches the child to any workspace.
-      let child = rec.subagentCreated ? ctx.agents.get(rec.id) : null
-      let handle = runtime.get(rec.id)?.handle
-      if (!child) {
-        handle = await ctx.agents.create({ sessionId: rec.id, meta: { cwd: rec.subagentCwd, agentPreset: rec.subagentPreset }, agentOptions: rec.subagentModel })
-        child = handle.agent
-        if (child && child.session && child.session.header) { child.session.header.origin = 'subagent'; child.session.header.parentSession = rec.parentSessionId; child.session.header.delegationDepth = 1 }
-        rec.subagentCreated = true; rec.subagentActivated = false; rec.updatedAt = now()
-        runtime.set(rec.id, { agent: child, handle, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
-        save(); audit('member-subagent-created', rec.id + ' parent=' + rec.parentSessionId + ' mock')
-      }
-      if (!child) throw new Error('成员子会话创建失败')
-      try {
-        ctx.sessionTitle.rename(child.session, rec.name)
-      } catch (e) { warn('title rename failed', rec.id, e && e.message || String(e)) }
-      configureAgent(child, rec)
-      if (task) await applyTaskPermission(child, rec, task)
-      const messageId = randomUUID()
-      rec.subagentActivated = true; rec.subagentActivatedAt = now(); rec.subagentMessageId = messageId; rec.updatedAt = now()
-      if (typeof child.followup === 'function') child.followup({ id: messageId, content: [{ type: 'text', text: promptText }] })
-      watchAgent(rec.id, child)
-      save(); audit('member-subagent-started', rec.id + ' parent=' + rec.parentSessionId + ' mock')
-      return { act: { messageId, dispose: async () => { try { if (handle && typeof handle.dispose === 'function') await handle.dispose() } catch { /* ignore */ } } }, agent: child }
-    }
-    let agent = ctx.agents.get(rec.id)
-    let rt = runtime.get(rec.id)
-    let act = rt && rt.activation
-    let recovering = false
-    if (!rec.subagentCreated) {
-      const ac = new AbortController()
-      const specName = ('member-' + String(rec.id).toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 31)
-      // The activation prompt is a non-task bootstrap. Real task text is sent only
-      // after configureAgent + applyTaskPermission have set and read back the preset.
-      const spec = { provider: 'spawn', parent: parentAgent, name: specName, label: String(rec.dutyTitle || rec.name || '成员').slice(0, 80), childId: rec.id, prompt: [{ type: 'text', text: SUBAGENT_BOOTSTRAP_TEXT }], signal: ac.signal, delivery: 'caller' }
-      if (rec.subagentPreset) spec.agentPreset = rec.subagentPreset
-      if (rec.subagentModel) spec.agentOptions = Object.assign({}, rec.subagentModel)
-      if (rec.subagentCwd) spec.cwd = rec.subagentCwd
-      try {
-        act = await sub.startActivation(spec)
-        agent = ctx.agents.get(rec.id)
-        rec.subagentCreated = true; rec.subagentActivated = false; rec.subagentBootstrapAt = now(); rec.updatedAt = now()
-        if (!rec.subagentActivated) { delete rec.subagentActivatedAt; delete rec.subagentMessageId }
-        runtime.set(rec.id, { agent: agent || null, handle: { dispose: act.dispose }, ownsAgent: true, activation: act, abort: ac, restriction: undefined, guardDispose: undefined, promptDispose: undefined })
-        save(); audit('member-subagent-created', rec.id + ' parent=' + rec.parentSessionId + ' message=' + String(act.messageId || '') + ' bootstrap')
-      } catch (e) {
-        if (!/DUPLICATE_CHILD|already exists/i.test(e?.message || String(e))) throw e
-        // The child session is persisted even though this runtime lost the record flag:
-        // never call startActivation again for the same childId; recover it instead.
-        rec.subagentCreated = true; rec.subagentActivated = false; rec.updatedAt = now(); save()
-        recovering = true
-      }
-    } else {
-      // Cold/unactivated child (e.g. after plugin reload or permission failure): reuse
-      // the persisted DSH subagent; startActivation would reject an existing childId.
-      recovering = true
-    }
-    if (recovering) {
-      const data = ctx.get('sessionData')
-      let persisted = false
-      try {
-        if (data && typeof data.open === 'function') {
-          const snap = await data.open(rec.id, { mode: 'read' })
-          await snap.readEvents()
-          persisted = true
-        }
-      } catch { /* not readable yet */ }
-      if (!persisted) throw new Error('成员子会话已标记创建但未找到持久化记录，拒绝重复创建；请确认 DSH 会话存储后重试')
-      agent = agent || ctx.agents.get(rec.id)
-      if (!agent) {
-        if (typeof sub.sendMessage !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法恢复成员子会话')
-        const wakeAc = new AbortController()
-        await sub.sendMessage(parentAgent, rec.id, [{ type: 'text', text: SUBAGENT_BOOTSTRAP_TEXT }], { signal: wakeAc.signal })
-        agent = ctx.agents.get(rec.id)
-        if (!agent) throw new Error('成员子会话恢复后未能联机')
-        const prior = runtime.get(rec.id)
-        runtime.set(rec.id, Object.assign({}, prior || {}, { agent, handle: prior && prior.handle ? prior.handle : null, ownsAgent: !!(prior && prior.ownsAgent), wakeAbort: wakeAc, restriction: undefined, guardDispose: undefined, promptDispose: undefined }))
-        audit('member-subagent-recovered', rec.id + ' parent=' + rec.parentSessionId + ' wake=bootstrap')
-        save()
-      }
-    }
-    if (!agent) throw new Error('成员子会话未能联机')
-    try { if (rec.subagentModel && rec.subagentModel.model && agent.model) agent.model.select(rec.subagentModel) } catch { /* model already selected via agentOptions */ }
-    try { ctx.sessionTitle.rename(agent.session, rec.name) } catch (e) { warn('title rename failed', rec.id, e && e.message || String(e)) }
-    configureAgent(agent, rec)
-    if (task) await applyTaskPermission(agent, rec, task)
-    if (typeof sub.sendMessage !== 'function') throw new Error('当前 DSH 未提供 subagents.sendMessage，无法投递首个任务')
-    const sendAc = new AbortController()
-    const messageId = (await sub.sendMessage(parentAgent, rec.id, [{ type: 'text', text: promptText }], { signal: sendAc.signal })) || randomUUID()
-    // The task has been handed to DSH. Persist the sent state first; cleanup steps
-    // below are best-effort and must never throw (which would make deliverPending resend).
-    rec.subagentActivated = true; rec.subagentActivatedAt = now(); rec.subagentMessageId = messageId; rec.updatedAt = now()
-    rt = runtime.get(rec.id)
-    if (rt) { rt.agent = agent; rt.sendAbort = sendAc }
-    try { save() } catch (e) { warn('save after subagent first task failed', rec.id, e && e.message || String(e)) }
-    try { watchAgent(rec.id, agent) } catch (e) { warn('watch after subagent first task failed', rec.id, e && e.message || String(e)) }
-    try { audit('member-subagent-started', rec.id + ' parent=' + rec.parentSessionId + ' message=' + String(messageId || '')) } catch (e) { warn('audit after subagent first task failed', e && e.message || String(e)) }
-    try { if (act && act.result && typeof act.result.catch === 'function') act.result.catch((e) => warn('subagent result', rec.id, e && e.message || String(e))) } catch (e) { warn('subagent result hook failed', rec.id, e && e.message || String(e)) }
-    return { act: { messageId, dispose: async () => { try { if (act && typeof act.dispose === 'function') await act.dispose(); else { const r = runtime.get(rec.id); if (r && r.handle && typeof r.handle.dispose === 'function') await r.handle.dispose() } } catch { /* ignore */ } } }, agent }
-  }
   async function interruptColdSubagent(rec) {
-    if (!rec || !rec.subagent) return
-    const sub = subagentService(); if (!sub || typeof sub.interrupt !== 'function') return
-    try {
-      const parentAgent = ctx.agents.get(rec.parentSessionId) || await ensureLive(rec.parentSessionId)
-      if (parentAgent) sub.interrupt(rec.id, { kind: 'ancestor', agent: parentAgent })
-    } catch (e) { warn('subagent interrupt failed', rec.id, e && e.message || String(e)) }
+    // Historical subagent members are read-only ledger records; no subagent channel is used.
+    return
   }
   async function ensureLive(sessionId) {
     let agent = ctx.agents.get(sessionId)
@@ -1947,33 +1755,12 @@ export function apply(ctx, config = {}) {
     if (!rec) { retryOrFail(task, '执行会话已不存在'); return }
     let agent
     if (rec.subagent) {
-      agent = ctx.agents.get(task.sessionId)
-      if (!agent) {
-        await Promise.resolve()
-        let permSvc; try { permSvc = ctx.get('permissionPresets') } catch { permSvc = undefined }
-        if (!permSvc) {
-          const pj = state.projects[task.projectId]; const mode = accessModeOf(pj && pj.accessMode)
-          const msg = 'permission-unavailable: DSH permissionPresets 服务不可用，无法设置项目权限（' + mode + '）'
-          task.status = 'blocked'; task.blockedAt = now(); task.blocker = '项目权限设置失败，未派发：' + msg; task.error = undefined; task.queueReason = undefined; task.updatedAt = now()
-          updateParentSummary(task, 'permission-blocked'); save(); audit('task-permission-failed', task.id + ' ' + msg)
-          enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：项目权限设置失败（' + msg + '）。请检查 DSH permissionPresets 与项目权限后，用 orch_manage(action=retry, taskId, confirm=true) 重试（重试时会重新设置并回读权限）。')
-          return
-        }
-        // Lazy member creation: the child DSH session does not exist until the first
-        // startActivation. Later cold wakes use sessionData to find the seq baseline.
-        if (!rec.subagentActivated) task.baselineSeq = 0
-        else {
-          const next = await sessionNextSeq(task.sessionId)
-          if (next === undefined) { task.queueReason = '等待成员子会话唤醒'; task.updatedAt = now(); save(); return }
-          task.baselineSeq = next
-        }
-        task.status = 'running'; task.startedAt = task.startedAt || now(); task.updatedAt = now(); task.error = undefined; task.lastActivityAt = now(); task.lastActivitySeq = task.baselineSeq; task.timeoutNotifiedAt = undefined; clearSubmission(task); task.completedAt = undefined
-        updateParentSummary(task, 'running'); save(); audit('task-start', task.id + ' ' + task.sessionId)
-        const p0 = state.projects[task.projectId]
-        enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (p0 ? '\n项目：' + p0.title + (p0.brief ? '\n项目背景：' + p0.brief : '') + (p0.acceptance ? '\n项目验收口径：' + p0.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后一个工作动作提交结构化交付；提交后工具冻结，结束本轮等待负责会话验收，不要轮询。result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
-        return
-      }
-    } else agent = await ensureLive(task.sessionId)
+      task.status = 'blocked'; task.blocker = '历史子智能体会员不迁移，请为职责新建普通成员会话'; task.updatedAt = now();
+      updateParentSummary(task, 'legacy-subagent-blocked'); save(); audit('task-legacy-subagent-blocked', task.id + ' ' + task.sessionId)
+      enqueue(task.sessionId, task.parentSessionId, task.id, 'question', '任务「' + task.title + '」未派发：该成员是历史子智能体会员，已停止新派工。请为职责新建普通成员会话后重新派发。')
+      return
+    }
+    agent = await ensureLive(task.sessionId)
     if (!agent) { task.status = 'running'; retryOrFail(task, '无法恢复执行会话'); return }
     // A member that just reported a transient error may still be finishing its turn.
     // Keep the retry queued until that turn is idle, then assign a fresh baseline; never
@@ -1991,7 +1778,7 @@ export function apply(ctx, config = {}) {
     task.status = 'running'; task.startedAt = task.startedAt || now(); task.updatedAt = now(); task.baselineSeq = agent.session.seq; task.error = undefined; task.lastActivityAt = now(); task.lastActivitySeq = agent.session.seq; task.timeoutNotifiedAt = undefined; clearSubmission(task); task.completedAt = undefined
     updateParentSummary(task, 'running'); save(); audit('task-start', task.id + ' ' + task.sessionId)
     const proj = state.projects[task.projectId]
-    enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (proj ? '\n项目：' + proj.title + (proj.brief ? '\n项目背景：' + proj.brief : '') + (proj.acceptance ? '\n项目验收口径：' + proj.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后一个工作动作提交结构化交付；提交后工具冻结，结束本轮等待负责会话验收，不要轮询。result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
+    enqueue(task.parentSessionId, task.sessionId, task.id, 'assigned', '请执行任务「' + task.title + '」。\n任务ID: ' + task.id + (proj ? '\n项目：' + proj.title + (proj.brief ? '\n项目背景：' + proj.brief : '') + (proj.acceptance ? '\n项目验收口径：' + proj.acceptance : '') : '') + '\n职责: ' + roleOf(rec).label + '\n本任务要求与验收标准:\n' + task.brief + '\n\n产物约定：artifacts 必须是当前执行工作区根目录内的本地文件（用 pwd 确认根目录，可写相对路径或根目录下的绝对路径）。若文件写到了项目主仓库等其他目录，请先复制到执行工作区根目录再交付；工作区外条目封存时会标为未封存，不显示为有效产物。\n\n完成时用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后一个工作动作提交结构化交付；提交后工具冻结，结束本轮等待负责会话验收，不要轮询。result 不等于完成。阻塞或发现问题用 blocked/question/error 上报，不要直接向用户提问。')
   }
   async function kickScheduler() {
     if (scheduling || stopped) return
@@ -2113,10 +1900,10 @@ export function apply(ctx, config = {}) {
     let root
     try { root = fs.realpathSync(rootText) } catch { return Object.assign(base, { kind: 'nonlocal', exists: false, note: '当前执行席位工作区目录不可用，未做文件封存校验' }) }
     const lexical = path.resolve(root, String(entry))
-    if (!withinRoot(lexical, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '条目越出当前工作区边界，不纳入文件封存校验' })
+    if (!withinRoot(lexical, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '条目越出当前工作区边界，不纳入文件封存校验（产物须放在执行工作区根目录内；如写在项目主仓库，请复制到工作区根后重新交付）' })
     let real
     try { real = fs.realpathSync(lexical) } catch { return Object.assign(base, { kind: 'local', exists: false, checkedAt: now() }) }
-    if (!withinRoot(real, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '实际指向工作区之外，不纳入文件封存校验' })
+    if (!withinRoot(real, root)) return Object.assign(base, { kind: 'outside', exists: false, note: '实际指向工作区之外，不纳入文件封存校验（产物须放在执行工作区根目录内；如写在其他目录，请复制到工作区根后重新交付）' })
     let st
     try { st = fs.statSync(real) } catch { return Object.assign(base, { kind: 'local', exists: false, checkedAt: now() }) }
     if (st.isDirectory()) return Object.assign(base, { kind: 'directory', exists: true, size: st.size, checkedAt: now() })
@@ -2205,7 +1992,7 @@ export function apply(ctx, config = {}) {
   }
   function deliveryPacket(task) {
     const d = task.delivery
-    const man = task.artifactManifest && Array.isArray(task.artifactManifest.entries) && task.artifactManifest.entries.length ? '\n封存产物清单（验收前服务端会再次校验）：' + task.artifactManifest.entries.map((e) => '[' + e.index + '] ' + e.entry + ' ' + (e.exists ? (e.kind === 'file' ? e.size + 'B sha256=' + String(e.sha256 || '').slice(0, 16) + '…' : e.kind) : '缺失') ).join('；') : ''
+    const man = task.artifactManifest && Array.isArray(task.artifactManifest.entries) && task.artifactManifest.entries.length ? '\n封存产物清单（验收前服务端会再次校验）：' + task.artifactManifest.entries.map((e) => '[' + e.index + '] ' + e.entry + ' ' + (e.exists ? (e.kind === 'file' ? e.size + 'B sha256=' + String(e.sha256 || '').slice(0, 16) + '…' : e.kind) : (e.kind === 'outside' ? '未封存（工作区外，请复制到执行工作区根后重新交付）' : (e.kind === 'nonlocal' ? '未校验（非本地条目）' : '缺失'))) ).join('；') : ''
     return '任务「' + task.title + '」的交付已封存，等待验收（不是已完成）。\n摘要：' + d.summary + (d.artifacts.length ? '\n产物：' + d.artifacts.join('；') : '') + (d.verification ? '\n自测证据：' + d.verification : '\n自测证据：未提供') + (d.risks ? '\n残余风险：' + d.risks : '') + man + (task.reviewOf ? '\n本任务为独立审查任务，验收将把审查结论记入被审查任务的封存审查记录。' : task.risk === 'high' ? '\n高风险任务：验收前需独立审查成员封存 approved 结论。' : '') + '\n请核对摘要与验收标准；需要只读核对产物用 orch_inspect(taskId=\'' + task.id + '\', action=stat/read/hash)。确认后用 orch_manage(accept/reject, taskId=' + task.id + ', note=...)。'
   }
   function sealSubmission(task, reason = 'idle') {
@@ -2331,6 +2118,7 @@ export function apply(ctx, config = {}) {
       const target = state.sessions[requestedSessionId]
       if (!target) throw new Error('指定的成员会话不存在：' + requestedSessionId)
       if (target.kind !== 'worker') throw new Error('目标不是执行成员会话')
+      if (target.subagent) throw new Error('目标成员是历史子智能体会员，不迁移、不再复用为新派工；请省略 sessionId 由调度台新建普通成员会话')
       if (target.archived) throw new Error('目标成员会话已归档/停用，不能复用；请省略 sessionId 由调度台复用常驻成员')
       if (target.lost) throw new Error('目标成员会话已失联：请先恢复原件或显式退役，不能复用')
       if (target.frozen) throw new Error('目标成员会话已冻结（' + (target.frozenReason || '旧会话无项目归属') + '），不能复用；请省略 sessionId 由调度台复用常驻成员')
@@ -2393,16 +2181,23 @@ export function apply(ctx, config = {}) {
     }
     return duty
   }
-  function createDutyWorkspace(caller, duty) {
-    const id = 'ws_' + randomBytes(4).toString('hex'); const at = now()
-    const ws = state.workspaces[id] = { id, parentWorkspaceId: state.mainWorkspaceId, kind: 'duty', name: duty.title, roleLabel: duty.title, roleRef: null, dutyId: duty.id, createdAt: at, updatedAt: at, memory: [], stateEntries: [] }
-    entityBase.ensureWorkspace(state.entities, id, { title: duty.title, createdAt: at, updatedAt: at })
+  async function createDutyWorkspace(caller, duty) {
+    const main = mainNative()
+    if (!main || !main.path) throw new Error('主工作区的原生目录不可用，无法创建职责工作区')
+    const at = now(); const id = 'ws_' + randomBytes(4).toString('hex')
+    const dir = path.join(main.path, '.orchestrator', 'duties', id)
+    fs.mkdirSync(dir, { recursive: true })
+    const native = await registry().create(dir, duty.title)
+    if (!native || !native.id) throw new Error('创建职责工作区失败')
+    const ws = state.workspaces[native.id] = { id: native.id, parentWorkspaceId: state.mainWorkspaceId, kind: 'duty', name: duty.title, roleLabel: duty.title, roleRef: 'executor', dutyId: duty.id, diskPath: dir, createdAt: at, updatedAt: at, createdBy: caller, memory: [], stateEntries: [] }
+    entityBase.ensureWorkspace(state.entities, native.id, { title: duty.title, createdAt: at, updatedAt: at })
+    save(); audit('duty-workspace-created', duty.id + ' ' + duty.title + ' -> ' + native.id)
     return ws
   }
   async function dispatchDynamicTeam(caller, parent, args, project, info) {
     const { title, brief, reviewTarget, requestedDeps, waitingFor, at, effort } = info
     const duty = resolveDutyForDispatch(caller, args, project)
-    const existing = Object.values(state.sessions).filter((r) => r && r.kind === 'worker' && workerOwnerLeadOf(r) === caller && !r.archived && !r.retiredAt && !r.lost && !r.frozen && r.dutyId === duty.id)
+    const existing = Object.values(state.sessions).filter((r) => r && r.kind === 'worker' && !r.subagent && workerOwnerLeadOf(r) === caller && !r.archived && !r.retiredAt && !r.lost && !r.frozen && r.dutyId === duty.id)
     let mode = optionalText(args.memberMode, 20) || (args.parallel === true ? 'parallel' : 'reuse')
     if (!['reuse', 'new', 'parallel'].includes(mode)) throw new Error('memberMode 只能是 reuse（复用现有成员）、new（新建成员）或 parallel（并行新建同职责成员）')
     const requestedMember = optionalText(args.memberSessionId, 120) || optionalText(args.sessionId, 120)
@@ -2414,6 +2209,7 @@ export function apply(ctx, config = {}) {
       if (requestedMember) {
         sessionRec = state.sessions[requestedMember]
         if (!sessionRec || sessionRec.kind !== 'worker') throw new Error('指定的成员会话不存在：' + requestedMember)
+        if (sessionRec.subagent) throw new Error('指定的成员是历史子智能体会员，不迁移、不再复用为新派工；请省略 memberSessionId 由调度台新建普通成员会话')
         if (sessionRec.archived) throw new Error('目标成员会话已归档/停用，不能复用')
         if (sessionRec.lost) throw new Error('目标成员会话已失联，不能复用')
         if (sessionRec.frozen) throw new Error('目标成员会话已冻结，不能复用')
@@ -2424,17 +2220,15 @@ export function apply(ctx, config = {}) {
     }
     if (!sessionRec) {
       let wsRec
-      if (workspaceMode === 'new') { wsRec = createDutyWorkspace(caller, duty); workspaceCreated = true }
-      else { wsRec = state.workspaces[parent.workspaceId] || state.workspaces[state.mainWorkspaceId]; if (!wsRec) { wsRec = state.workspaces[parent.workspaceId] = { id: parent.workspaceId, parentWorkspaceId: null, kind: 'native', name: parent.name || '工作区', roleLabel: '工作区', createdAt: now(), updatedAt: now(), memory: [], stateEntries: [] } } }
+      if (workspaceMode === 'new') { wsRec = await createDutyWorkspace(caller, duty); workspaceCreated = true }
+      else { const ensured = await ensureRoleWorkspace(caller, 'executor', '动态职责成员使用执行角色的非主工作区'); wsRec = ensured.wsRec; workspaceCreated = ensured.created }
       const seatNo = existing.length + 1
       const memberName = seatNo > 1 ? duty.title + ' · ' + seatNo : duty.title
       const binding = { projectId: project.id, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, name: memberName, specialtyRef: 'duty:' + duty.id, specialtyVersion: duty.version, specialtySnapshot: { ref: 'duty:' + duty.id, label: duty.title, name: duty.title, instructions: duty.description, version: duty.version } }
-      const nativeWs = nativeWorkspaceById(wsRec.id) || nativeWorkspaceById(parent.workspaceId) || null
-      // v1.3: 原生工作区（主工作区）记录没有 diskPath，派发时补上原生 path，保证交付产物封存/只读核对有根目录可用。
-      if (nativeWs && nativeWs.path && !wsRec.diskPath) wsRec.diskPath = String(nativeWs.path)
+      const nativeWs = nativeWorkspaceById(wsRec.id)
+      if (!nativeWs || !nativeWs.path) throw new Error('非主工作区不可用，无法创建成员普通会话：' + wsRec.id)
       sessionRec = await createWorkerSession(parent, wsRec, nativeWs, 'executor', seatNo, effort, binding)
       seatCreated = true
-      if (workspaceMode === 'logical') sessionRec.logicalOnly = true
     }
     sessionRec.dutyId = duty.id; sessionRec.dutyTitle = duty.title; sessionRec.dutyVersion = duty.version
     sessionRec.specialtySnapshot = { ref: 'duty:' + duty.id, label: duty.title, name: duty.title, instructions: duty.description, version: duty.version }
@@ -2446,7 +2240,7 @@ export function apply(ctx, config = {}) {
     parent.lastUpdateAt = now(); parent.lastUpdate = '已派发: ' + title + ' → ' + duty.title
     save(); audit('task-created', task.id + ' ' + title + ' -> 职责「' + duty.title + '」v' + duty.version + ' ' + sessionRec.id + (seatCreated ? ' [new-member]' : ' [reused-member]') + (workspaceCreated ? ' [new-workspace]' : ' [ws:' + workspaceMode + ']'))
     void kickScheduler()
-    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, memberMode: mode, workspaceMode, seat: task.seat, assignee: sessionRec.name, seatCreated, seatReused: !seatCreated, workspaceCreated, status: task.status, dependsOn: requestedDeps, waitingFor, reasoningEffort: task.reasoningEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, message: (seatCreated ? '已为职责「' + duty.title + '」新建成员会话 ' : '已复用职责「' + duty.title + '」的成员会话 ') + sessionRec.name + (workspaceCreated ? '（新工作区）' : '（沿用当前工作区/逻辑归属）') + '。' + (task.status === 'waiting' ? '已登记依赖，待前置验收通过后自动接续。' : '已进入调度队列。') }
+    return { ok: true, taskId: task.id, projectId: project.id, sessionId: sessionRec.id, workspaceId: sessionRec.workspaceId, dutyId: duty.id, dutyTitle: duty.title, dutyVersion: duty.version, memberMode: mode, workspaceMode, seat: task.seat, assignee: sessionRec.name, seatCreated, seatReused: !seatCreated, workspaceCreated, status: task.status, dependsOn: requestedDeps, waitingFor, reasoningEffort: task.reasoningEffort, reviewOf: task.reviewOf || null, risk: task.risk || null, message: (seatCreated ? '已为职责「' + duty.title + '」新建成员会话 ' : '已复用职责「' + duty.title + '」的成员会话 ') + sessionRec.name + (workspaceCreated ? '（新建非主工作区）' : '（角色工作区）') + '。' + (task.status === 'waiting' ? '已登记依赖，待前置验收通过后自动接续。' : '已进入调度队列。') }
   }
   async function dispatchTask(caller, args) {
     const parent = state.sessions[caller]
@@ -2542,6 +2336,9 @@ export function apply(ctx, config = {}) {
   }
   async function createWorkerSession(parent, wsRec, nativeWs, roleKey, seat, effort, binding) {
     const role = state.roles[roleKey]
+    if (!role) throw new Error('未知的执行角色：' + roleKey)
+    if (!wsRec || wsRec.id === state.mainWorkspaceId || wsRec.kind === 'native') throw new Error('成员会话必须绑定到非主工作区，拒绝落入主工作区')
+    if (!nativeWs || !nativeWs.path) throw new Error('非主工作区没有可用原生目录：' + (wsRec && wsRec.id))
     const spec = binding && binding.specialtySnapshot ? binding.specialtySnapshot : null
     const specLabel = spec && spec.label ? spec.label : role.label
     const specName = spec && spec.name ? spec.name : roleName(role)
@@ -2553,30 +2350,41 @@ export function apply(ctx, config = {}) {
     const presetId = role.preset || state.preferences.presets.worker
     const presetRow = options.presets.find((x) => x.id === presetId && !x.broken)
     if (!presetRow) throw new Error('所选 DSH 预设当前不可用或损坏：' + String(presetId || '未选择') + '；请到调度台检查偏好设置/角色卡')
-    const rec = { id: sessionId, creating: true, lost: false, subagent: true, subagentActivated: false, workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: (binding && binding.dutyTitle) || role.label, roleName: (binding && binding.dutyTitle) || roleName(role), dutyId: binding && binding.dutyId ? binding.dutyId : undefined, dutyTitle: binding && binding.dutyTitle ? binding.dutyTitle : undefined, dutyVersion: binding && binding.dutyVersion ? binding.dutyVersion : undefined, projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
+    const rec = { id: sessionId, creating: true, lost: false, sessionKind: 'workspace-child', workspaceId: wsRec.id, parentWorkspaceId: wsRec.parentWorkspaceId, parentSessionId: parent.id, ownerLeadId: parent.id, resident: true, kind: 'worker', roleRef: roleKey, roleLabel: (binding && binding.dutyTitle) || role.label, roleName: (binding && binding.dutyTitle) || roleName(role), dutyId: binding && binding.dutyId ? binding.dutyId : undefined, dutyTitle: binding && binding.dutyTitle ? binding.dutyTitle : undefined, dutyVersion: binding && binding.dutyVersion ? binding.dutyVersion : undefined, projectId: binding ? binding.projectId : '', specialtyRef: binding ? binding.specialtyRef : defaultSpecialtyId(roleKey), specialtyVersion: spec ? Number(spec.version) || 1 : 1, specialtySnapshot: spec ? clone(spec) : undefined, specialtyLabel: specLabel, seat: seatNo, autoNamedRole: true, name, locked: false, agentPreset: presetRow.id, memory: [], stateEntries: [], createdAt: now(), updatedAt: now() }
     state.sessions[sessionId] = rec
     ensureEntitySessionRec(rec, wsRec.id)
     save()
+    let handle
     try {
-      // Resolve from the user's persisted preference first, never from the coordinator's
-      // third-party route. Only an explicit role override or an unavailable primary route
-      // can select another model; fallback decisions are recorded on the session and task.
       const parentAgent = ctx.agents.get(parent.id)
       const route = await resolveWorkerModel(role, parentAgent, effort)
       if (!route.selection) throw new Error('无法确定子会话模型：' + ((route.rejectedCandidates || []).join('；') || '没有可用模型') + '。请检查官方模型凭据，或调整模型偏好/角色卡')
-      const cwd = (nativeWs && nativeWs.path) || wsRec.diskPath
+      const cwd = nativeWs.path || wsRec.diskPath
       if (!cwd) throw new Error('工作区目录不可用：既没有原生工作区 path，也没有 diskPath（' + wsRec.id + '）')
       rec.subagentModel = Object.assign({}, route.selection)
       rec.subagentCwd = cwd
       rec.subagentPreset = rec.agentPreset
       recordModelRoute(rec, route, undefined)
-    } catch (e) { delete state.sessions[sessionId]; save(); throw e }
-    // Members are DSH subagents of the coordinator: no agents.create and no
-    // workspace attachSession here. The child session is materialised lazily by
-    // subagents.startActivation on the first assigned task.
-    delete rec.creating; rec.updatedAt = now(); save()
-    audit('seat-created', roleKey + '/' + seatNo + ' ' + name + ' ' + sessionId + ' subagent-pending')
-    return rec
+      // Members are ordinary DSH sessions in a non-main role workspace. The orchestrator
+      // records the logical parentSessionId; DSH must not see origin=subagent.
+      handle = await ctx.agents.create({ sessionId, meta: { cwd, agentPreset: presetRow.id }, agentOptions: rec.subagentModel })
+      const agent = handle && (handle.agent || (handle.session && { id: sessionId, session: handle.session }))
+      if (!agent || !agent.session) throw new Error('创建成员普通会话失败：DSH 未返回会话')
+      if (typeof nativeWs.attachSession === 'function') await nativeWs.attachSession(sessionId)
+      runtime.set(sessionId, { agent, handle, ownsAgent: true, restriction: undefined, guardDispose: undefined, promptDispose: undefined, watching: false })
+      try { if (ctx.sessionTitle && typeof ctx.sessionTitle.rename === 'function') await ctx.sessionTitle.rename(agent.session, name) } catch (e) { warn('title rename failed', sessionId, e && e.message || String(e)) }
+      configureAgent(agent, rec)
+      delete rec.creating; rec.updatedAt = now(); save()
+      audit('seat-created', roleKey + '/' + seatNo + ' ' + name + ' ' + sessionId + ' workspace-child ws=' + wsRec.id)
+      return rec
+    } catch (e) {
+      try { if (typeof nativeWs.detachSession === 'function') await nativeWs.detachSession(sessionId) } catch { /* ignore */ }
+      try { if (handle && typeof handle.dispose === 'function') await handle.dispose() } catch { /* ignore */ }
+      try { runtime.delete(sessionId) } catch { /* ignore */ }
+      try { releaseScoped(sessionId) } catch { /* ignore */ }
+      try { delete state.sessions[sessionId]; if (state.entities && state.entities.sessions) delete state.entities.sessions[sessionId]; save() } catch { /* ignore */ }
+      throw e
+    }
   }
   function authorizedTarget(caller, targetId, scope) {
     if (scope === 'project') {
@@ -3547,7 +3355,6 @@ export function apply(ctx, config = {}) {
         task.status = 'running'; task.blocker = undefined; task.needsReportAt = undefined; task.updatedAt = now(); task.lastActivityAt = now(); task.timeoutNotifiedAt = undefined
         try {
           const current = await ensureLive(id); if (current) task.baselineSeq = current.session.seq
-          else if (state.sessions[id] && state.sessions[id].subagent) { const next = await sessionNextSeq(id); if (next !== undefined) task.baselineSeq = next }
         } catch (e) { warn('resume report failed', id, e && e.message || String(e)) }
         save(); audit('member-resumed', task.id + ' from=' + prior)
       }
@@ -3590,10 +3397,7 @@ export function apply(ctx, config = {}) {
       const recRej = state.sessions[task.sessionId]
       const agent = recRej && recRej.subagent ? ctx.agents.get(task.sessionId) : await ensureLive(task.sessionId)
       if (agent) { configureAgent(agent, recRej); task.baselineSeq = agent.session.seq }
-      else if (recRej && recRej.subagent) {
-        const next = await sessionNextSeq(task.sessionId); if (next === undefined) { task.status = 'failed'; task.error = '无法唤醒原执行成员子会话'; save(); dependencyBlocked(task, '上游返工无法唤醒成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
-        task.baselineSeq = next
-      } else { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
+      else { task.status = 'failed'; task.error = '无法恢复原执行成员'; save(); dependencyBlocked(task, '上游返工无法恢复成员。'); return { ok: false, taskId: task.id, status: 'failed', review } }
       updateParentSummary(task, '返工中'); save(); audit('task-rejected', task.id + ' by ' + caller)
       enqueue(caller, task.sessionId, task.id, 'instruction', '验收未通过，已解锁工具，请在同一会话继续返工，完成后重新用 orch_report(kind=result, artifacts, verification, risks) 作为本轮最后工作动作提交。\n负责会话验收意见：' + note)
       return { ok: true, taskId: task.id, status: 'running', verdict: 'rejected', review, sameSessionId: task.sessionId }
@@ -3771,7 +3575,7 @@ export function apply(ctx, config = {}) {
   tool('inspect', '项目负责会话验收专用：只读核对本次已封存交付中声明的本地产物，只能读取角色工作区内的 artifacts 条目。stat 看大小与修改时间，read 看 UTF-8 文本摘录（单次最多32768字节），hash 看 SHA-256。不能指定任意路径、URL 或越界文件，不能修改、执行、运行命令或代替成员返工。', schema({ taskId: str('已封存的待验收任务 ID'), action: en(['stat', 'read', 'hash'], '只读动作'), artifact: str('可选：交付 artifacts 清单中的精确条目或从 0 开始的索引字符串（如 0）；仅一个条目时可省略'), offset: { type: 'number', description: 'read：起始字节偏移，默认 0' }, length: { type: 'number', description: 'read：读取字节数，默认 16384，最大 32768' } }, ['taskId', 'action']), async (args, exec) => inspectDelivery(exec.agent && exec.agent.id, args))
   tool('team', '项目负责会话专用（v1.3 动态团队）：按项目动态定义、改名、修改职责；职责只描述工作内容，不改变权限。action=list 查看自己名下职责与成员；define 新建职责（title、description）；update/rename 修改职责（版本+1 并保留历史，只影响之后的任务）；archive 归档不再使用的职责（成员会话保留为普通成员）。成员会话通过 orch_dispatch 的 duty/dutyId + memberMode(reuse|new|parallel)/memberSessionId + workspaceMode(current|new|logical) 选择复用或新建。不能操作其他负责人的职责与成员。', schema({ action: en(['list', 'define', 'update', 'rename', 'archive'], '操作'), dutyId: str('职责 ID（update/rename/archive 必填）'), title: str('职责名称，如 需求分析 / UI设计 / 程序开发 / 测试审查'), description: str('职责说明：做什么、交付什么、边界（不涉及权限）'), reason: str('修改原因（写入历史）') }, ['action']), async (args, exec) => teamTool(exec.agent && exec.agent.id, args))
   tool('dispatch', '仅项目负责会话可用。把任务派给一名成员：先有 projectId（省略自动建一个项目），roleRef 复用持久角色工作区及其共享经验，省略 sessionId 自动复用你名下该专长的常驻成员会话（同一负责人同一专长只有一条常驻会话、跨项目复用；成员正忙时任务排队等待，不会另建分身）。一任务一成员负责到底；title 只用于任务，不改变角色或会话名。', schema({ projectId: str('所属项目 ID；先 orch_project create 或 list'), title: str('任务标题'), brief: str('本任务具体要求与验收标准；不要依赖私有上下文猜测'), roleRef: str('执行角色 ID，默认 executor；先 orch_role list 查已有职责'), specialtyRef: str('可选：执行专长 ID；先 orch_specialty list 查该角色可用专长，省略用角色默认专长'), specialtyProposal: { type: 'object', description: '可选：当现有专长都不合适时提议新专长（label、name、instructions、reason）；不会立即创建，任务保持等待直到用户批准或拒绝', properties: { label: str('专长短标签'), name: str('专长名称'), instructions: str('专长职责说明'), reason: str('为什么需要新专长') }, additionalProperties: false }, sessionId: str('可选：显式指定同角色空闲成员；通常省略由调度台复用'), effort: en(['low', 'high'], '可选思考强度'), reason: str('可选：新角色职责理由'), acceptance: str('仅自动创建项目时可用的验收口径'), projectBrief: str('仅自动创建项目时可用的项目背景'), dependsOn: { type: 'array', items: { type: 'string' }, description: '可选：同项目的前置任务 ID，最多16个；全部验收完成前任务保持 waiting，不被唤醒' }, reviewOf: str('可选：对某待验收/待确认任务加派独立审查；审查成员不能是原执行成员，result 时须带 verdict'), risk: en(['high'], '可选：标记高风险，验收前需独立审查封存 approved 结论') }, ['title', 'brief']), async (args, exec) => dispatch(exec.agent && exec.agent.id, args))
-  tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地文件会在封存时记录 SHA-256，验收前变化或缺失将阻止验收' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
+  tool('report', '执行成员向派活的负责会话上报。result 仅提交交付、等待验收，必须附简短 message、artifacts（产物位置）、verification（自测证据）、risks（残余风险），不等于完成。progress 只记里程碑不唤醒；blocked/question 请求澄清；error 执行故障自动重试。一次只报当前任务，私有过程不要全量上报。', schema({ kind: en(['progress', 'result', 'blocked', 'question', 'error'], '上报类型'), message: str('精简摘要/阻塞/问题；result 时是交付摘要'), taskId: str('可选任务 ID，默认当前任务'), artifacts: { type: 'array', items: { type: 'string' }, description: 'result：可定位产物路径、链接或结果，最多12项；本地产物须位于执行工作区根目录内（可相对路径或根下绝对路径），封存时记录 SHA-256，验收前变化或缺失将阻止验收；工作区外条目仅记录、不校验' }, verification: str('result：自测命令/检查与结果证据摘要'), risks: str('result：残余风险与未完成项'), verdict: en(['approved', 'rejected'], '仅独立审查任务（reviewOf）的 result 必填：审查结论') }, ['kind', 'message']), async (args, exec) => report(exec.agent && exec.agent.id, args))
   const entrySchema = schema({ scope: en(['session', 'workspace', 'project', 'specialty'], '存储范围：session 私有；workspace 角色/工作区共享；project 项目级（仅本项目 owner/成员/用户）；specialty 专长共享（该专长所有项目可用）'), action: en(['list', 'set', 'delete', 'clear', 'propose', 'candidates', 'promote', 'reject', 'revoke', 'history'], '操作：list/set/delete/clear 读写条目；propose 提角色经验候选；promote/reject/revoke 治理；history 查来源'), targetId: str('可选目标 ID'), key: str('条目键名'), value: str('精简内容，不要放长日志'), expectedRevision: { type: 'number', description: '可选：更新已有条目时要求匹配的版本' }, requireRevision: { type: 'boolean', description: '可选：已有同名条目时要求先读版本' }, rationale: str('候选理由或治理原因'), candidateId: str('候选 ID'), promotionId: str('已采纳版本 ID'), status: str('candidates 过滤状态'), workspaceId: str('目标工作区 ID'), projectId: str('目标项目 ID（scope=project）'), specialtyId: str('目标专长 ID（scope=specialty）') }, [])
   tool('memory', '共享记忆与角色经验治理。会话私有细节用 orch_memory(scope=session) 或 orch_profile；成员不能直接写工作区。长期可复用角色经验用 propose 提候选，由负责会话/用户审核晋升；成员只能列出自己会话的私有档案或所属角色工作区，负责会话只能看自己项目和角色模板相关候选。', entrySchema, async (args, exec) => memoryTool(exec.agent && exec.agent.id, args))
   tool('state', '读写记忆之外的动态状态（phase/summary/blocker/next）。成员/edit 仅本会话私有状态；负责会话可管理自己和本项目成员的私有状态；共享状态由用户或负责会话管理。条目上限120，同名更新建议带 expectedRevision。', entrySchema, async (args, exec) => editEntry(exec.agent && exec.agent.id, args.scope || 'session', 'stateEntries', args))

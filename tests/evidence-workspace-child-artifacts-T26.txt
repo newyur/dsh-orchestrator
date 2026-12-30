@@ -1,0 +1,47 @@
+== T26 根因复现（只读 T24 实机数据）==
+taskId: task_bb122f7489
+sessionId: 750d81a4-f832-437d-9832-e55f3f5cd513
+sessionKind: workspace-child
+workspaceId: b4546068-3328-4a80-ab5e-c4927499a95f
+workspaceRoot: E:\dshworkspacefor3\dsh-use\.orchestrator\roles\executor-45faee36
+complaintPath: E:\dshworkspacefor3\dsh-use\dsh-orchestrator\tests\evidence-workspace-child-T24.md
+complaintPath存在: true size: 5511
+complaintPath sha256: 759211b2ebb8e84c57f650af9ff6dee8efe132b850e74e1fd3991286c082d24a
+path.relative(root, complaintPath): ..\..\..\dsh-orchestrator\tests\evidence-workspace-child-T24.md
+是否在root内: false
+因此旧逻辑会得到 kind=outside, exists=false（deliveryPacket旧显示为“缺失”）
+
+== 当前封存清单（成员已复制到工作区根后）==
+{
+  "version": 1,
+  "sealedAt": "2026-12-30T12:02:55.525Z",
+  "workspaceId": "b4546068-3328-4a80-ab5e-c4927499a95f",
+  "entries": [
+    {
+      "index": 0,
+      "entry": "E:\\dshworkspacefor3\\dsh-use\\.orchestrator\\roles\\executor-45faee36\\evidence-workspace-child-T24.md",
+      "kind": "file",
+      "exists": true,
+      "size": 5511,
+      "sha256": "759211b2ebb8e84c57f650af9ff6dee8efe132b850e74e1fd3991286c082d24a",
+      "checkedAt": "2026-12-30T12:02:55.526Z"
+    }
+  ]
+}
+root内文件存在: true size: 5511
+root内文件 sha256: 759211b2ebb8e84c57f650af9ff6dee8efe132b850e74e1fd3991286c082d24a
+
+== 修复后约定 ==
+产物校验根不变：任务 workspaceId 对应的非主角色工作区根（workspaceRootText）
+派工消息新增产物约定：必须位于执行工作区根；写到项目主仓库等其他目录时先复制到工作区根再交付
+封存清单/交付包对工作区外条目显示“未封存（工作区外，请复制到执行工作区根后重新交付）”，不再笼统显示“缺失”
+
+== 回归测试与全量测试（2026-12-30）==
+$ node tests/test-v13.mjs
+test-v13 all passed, assertions: 694
+$ npm test
+tests: 30, passed: 30, failed: 0
+新增回归覆盖（tests/test-v13.mjs:363 起）：
+1) workspace-child 成员把产物写到项目主仓库（角色工作区根之外）→ manifest kind=outside、exists=false，note/交付包提示复制到执行工作区根；
+2) 复制到成员工作区根后用该根下绝对路径交付 → manifest kind=file、exists=true、size>0，orch_inspect read 通过；
+3) 既有 v04 越界拒绝断言与全部 30 个测试文件均通过。
